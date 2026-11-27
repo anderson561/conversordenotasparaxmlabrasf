@@ -238,8 +238,11 @@ def test_estrutura_contra_leiaute_embutido(fabrica):
     erros, valores = _validar_contra_leiaute(_comp(_xml(fabrica()))[0][0], LEIAUTE_129)
     assert erros == []
     faltando = CONSUMIDOS_129 - set(valores)
+    # ValorIssRetido só existe quando o ISS retido foi lido.
+    if fabrica().valores.valor_iss_retido <= 0:
+        faltando -= {('43', 'ValorIssRetido')}
     assert faltando == set()
-    vazios = {k for k in CONSUMIDOS_129 if not valores[k]}
+    vazios = {k for k in CONSUMIDOS_129 if k in valores and not valores[k]}
     assert vazios == set()
 
 
@@ -330,11 +333,22 @@ def test_item_lista_servico_sem_ponto_nem_zero_a_esquerda():
 # ----------------------------------------------------------------------
 # ISS retido, retenções, intermediário
 # ----------------------------------------------------------------------
-def test_sem_retencao_valor_iss_retido_zero():
+def test_sem_retencao_sem_tag_valor_iss_retido():
     v = _comp(_xml(_nota())).find('.//Servico/Valores')
     assert v.find('IssRetido').text == '2'
-    assert v.find('ValorIssRetido').text == '0,00'
+    assert v.find('ValorIssRetido') is None
     assert v.find('ValorIss').text == '1241,65'
+
+
+def test_retido_sem_valor_iss_retido_lido_sem_tag():
+    # Decisão do usuário: ISS retido "Sim" mas sem o valor retido lido ->
+    # sem tag (nada de fallback para ValorIss, nada de 0,00).
+    n = _nota(valores=Valores(valor_servicos=1000, base_calculo=1000, aliquota=0.05, valor_iss=50,
+                              iss_retido=True, valor_liquido_nfse=950))
+    v = _comp(_xml(n)).find('.//Servico/Valores')
+    assert v.find('IssRetido').text == '1'
+    assert v.find('ValorIssRetido') is None
+    assert v.find('ValorIss').text == '50,00'
 
 
 def test_nota_com_retencoes():

@@ -1036,7 +1036,7 @@ Formato alternativo ao ABRASF 2.01 para as **NFS-e** (escolhido na GUI na janela
 | `Servico/Valores/ValorServicos` … `ValorCsll` | `valores.*` | Valor Contábil, PIS/COFINS/CSLL/IR/INSS retidos |
 | `Servico/Valores/IssRetido` | `iss_retido` | `1` retido, `2` não retido |
 | `Servico/Valores/ValorIss` | `valor_iss` | ISS normal quando `IssRetido=2` |
-| `Servico/Valores/ValorIssRetido` | `valor_iss` se `IssRetido=1`, senão `0,00` | ISS retido (definição "Imposto iss retido") |
+| `Servico/Valores/ValorIssRetido` | `valores.valor_iss_retido` (o mesmo campo do ABRASF) | **só quando o ISS retido foi lido (> 0)**; faltando ou zero, a tag é omitida — sem fallback para `ValorIss` e sem `0,00` (decisão do usuário, 2026-11-27) |
 | `Servico/Valores/OutrasRetencoes` | `outras_retencoes` + `valor_contribuicoes_sociais_retidas` | mesma soma do ABRASF |
 | `Servico/Valores/BaseCalculo` / `Aliquota` / `ValorLiquidoNfse` | `valores.*` | |
 | `Servico/Valores/DescontoIncondicionado` / `DescontoCondicionado` | — | `0,00`, como no ABRASF |
@@ -1063,11 +1063,11 @@ Formato alternativo ao ABRASF 2.01 para as **NFS-e** (escolhido na GUI na janela
 **Decisões (leiaute × XML real, 2026-11-27):**
 1. **Caixa das tags do tomador:** o leiaute 129 registra `CpfCnpj/CNPJ`, `CpfCnpj/CPF` e `Endereco/CEP` em MAIÚSCULAS, enquanto o XML real de Salvador ("central do dente hapvida.xml") traz `Cnpj`/`Cep`. Como o conjunto diferencia maiúsculas/minúsculas, segue-se o **leiaute** (é o que o Domínio lê). Nenhuma coluna das definições do conjunto consome esses campos do tomador (só os do prestador), então a escolha não altera o lançamento.
 2. **Máscara do CNPJ/CPF:** o leiaute não define formato (campo caractere); segue o XML real, **com máscara**. O CNPJ do prestador é a chave de busca do fornecedor (`effornece.cgce_for`) — se o Domínio não achar o fornecedor, é este o ponto a conferir.
-3. **`ValorIssRetido`:** existe no leiaute (e é a fonte do ISS retido) mas não no XML real; é emitido sempre (`0,00` sem retenção).
+3. **`ValorIssRetido`:** existe no leiaute (e é a fonte do ISS retido) mas não no XML real. Decisão do usuário (2026-11-27): "só utilizar se de fato o ISS retido estiver preenchido; se faltar ou for zero, não utilizar" — emitido apenas com `valor_iss_retido` > 0, com esse valor; caso contrário a tag é omitida (`IssRetido` 1/2 continua sempre).
 4. **Logradouro do prestador** (`PrestadorServico/Endereco/Endereco`): não registrado no leiaute 129 (está no XML real e no leiaute 171 do outro conjunto, `ConjuntoDadosTomados.xml`) — emitido como no XML real; o importador ignora tag não mapeada.
 5. **Ordem das tags:** a do XML real (ex.: `Valores` antes de `ItemListaServico`).
 
-**Campos consumidos pelo conjunto** (definições/regras/cálculos do leiaute 129): `InfNfse/Numero`, `DataEmissao`, `Competencia`, `CodigoVerificacao`; `Servico/Discriminacao`; `Valores/ValorServicos`, `Aliquota`, `BaseCalculo`, `ValorIss`, `IssRetido`, `ValorIssRetido`, `ValorIr`, `ValorInss`, `ValorPis`, `ValorCofins`, `ValorCsll`; `PrestadorServico/RazaoSocial`; `IdentificacaoPrestador/Cnpj` (ou `Cpf`), `InscricaoMunicipal`; `PrestadorServico/Endereco/Bairro`, `Numero`, `CodigoMunicipio`, `Cep`, `Uf`; `Confirmacao/DataHoraCancelamento` (só nota cancelada — não gerado). Todos presentes no XML gerado. Testes: `tests/test_conjunto_dados_transformer.py` (estrutura conferida contra uma cópia embutida do leiaute e contra o arquivo do usuário, quando presente) e `tests/test_gui_formato_nfse.py`.
+**Campos consumidos pelo conjunto** (definições/regras/cálculos do leiaute 129): `InfNfse/Numero`, `DataEmissao`, `Competencia`, `CodigoVerificacao`; `Servico/Discriminacao`; `Valores/ValorServicos`, `Aliquota`, `BaseCalculo`, `ValorIss`, `IssRetido`, `ValorIssRetido`, `ValorIr`, `ValorInss`, `ValorPis`, `ValorCofins`, `ValorCsll`; `PrestadorServico/RazaoSocial`; `IdentificacaoPrestador/Cnpj` (ou `Cpf`), `InscricaoMunicipal`; `PrestadorServico/Endereco/Bairro`, `Numero`, `CodigoMunicipio`, `Cep`, `Uf`; `Confirmacao/DataHoraCancelamento` (só nota cancelada — não gerado). Todos presentes no XML gerado, exceto `ValorIssRetido` quando o ISS retido não foi lido (omitido por decisão do usuário). Testes: `tests/test_conjunto_dados_transformer.py` (estrutura conferida contra uma cópia embutida do leiaute e contra o arquivo do usuário, quando presente) e `tests/test_gui_formato_nfse.py`.
 
 ---
 

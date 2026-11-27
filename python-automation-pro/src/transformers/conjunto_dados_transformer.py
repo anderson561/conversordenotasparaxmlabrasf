@@ -144,7 +144,11 @@ class ConjuntoDadosTransformer:
         ET.SubElement(valores, 'ValorCsll').text = self._dec(v.valor_csll)
         ET.SubElement(valores, 'IssRetido').text = "1" if v.iss_retido else "2"
         ET.SubElement(valores, 'ValorIss').text = self._dec(v.valor_iss)
-        ET.SubElement(valores, 'ValorIssRetido').text = self._dec(v.valor_iss if v.iss_retido else 0.0)
+        # Decisão do usuário (2026-11-27): só quando o ISS retido foi de fato
+        # lido (`valor_iss_retido` > 0, o mesmo campo do ABRASF); faltando ou
+        # zero, a tag é omitida - sem fallback para ValorIss e sem "0,00".
+        if v.valor_iss_retido > 0:
+            ET.SubElement(valores, 'ValorIssRetido').text = self._dec(v.valor_iss_retido)
         ET.SubElement(valores, 'OutrasRetencoes').text = self._dec(
             Abrasf201Transformer._outras_retencoes_total(nfse))
         ET.SubElement(valores, 'BaseCalculo').text = self._dec(v.base_calculo)
