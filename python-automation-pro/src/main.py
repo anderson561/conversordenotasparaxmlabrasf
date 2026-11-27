@@ -4,6 +4,7 @@ from .transformers.nfe_transformer import NfeTransformer
 from .transformers.nfe_produto_transformer import NfeProdutoTransformer
 from .transformers.cte_transformer import CteTransformer
 from .transformers.contrato_transformer import ContratoLocacaoTransformer
+from .transformers.conjunto_dados_transformer import ConjuntoDadosTransformer, nome_xml_conjunto
 from .models.contrato_locacao_model import ContratoLocacao
 from .models.nfe_produto_models import NfeProduto
 from .models.cte_os_model import CteOS
@@ -16,6 +17,14 @@ import os
 # do PDF e ignora as demais páginas (NFS-e, NF-e). Nos outros formatos um
 # CT-e OS continua sendo auto-roteado pelo tipo (ver `_pick_transformer`).
 FORMATO_CTE_OS = "cteos"
+
+# Formato do XML das NFS-e (só vale com o formato "abrasf" do dropdown/CLI):
+# "abrasf" = ABRASF 2.01 (padrão, comportamento de sempre); "conjunto" =
+# leiaute 129 do Importador do Domínio ("Conjunto de Dados" - XML da NFS-e
+# de Salvador, ver `ConjuntoDadosTransformer`). NF-e e CT-e OS ignoram.
+NFSE_FORMATO_ABRASF = "abrasf"
+NFSE_FORMATO_CONJUNTO = "conjunto"
+NFSE_FORMATOS = (NFSE_FORMATO_ABRASF, NFSE_FORMATO_CONJUNTO)
 
 
 def separar_por_formato(nfse_list, output_format: str):
@@ -72,7 +81,7 @@ def _reportar(msgs, progress_callback=None, progresso: float = 0.0):
             progress_callback(progresso, m)
 
 
-def _pick_transformer(nfse_obj, output_format: str):
+def _pick_transformer(nfse_obj, output_format: str, nfse_format: str = NFSE_FORMATO_ABRASF):
     """Escolhe o transformer pelo TIPO real do objeto extraído, não só pelo
     dropdown escolhido: um `NfeProduto` (DANFE Estadual genuíno, ver
     LAYOUT_DANFE_PRODUTO) ou um `CteOS` (CT-e OS/DACTE OS, ver
@@ -80,12 +89,35 @@ def _pick_transformer(nfse_obj, output_format: str):
     que o usuário tenha deixado o dropdown em "abrasf" - não há XML ABRASF de
     serviço possível para um documento de mercadoria nem para um CT-e, e um
     CT-e (Modelo 67) não é uma NF-e de produto (Modelo 55) - usar as tags de
-    uma para representar a outra seria uma inverdade estrutural."""
+    uma para representar a outra seria uma inverdade estrutural.
+
+    `nfse_format` ("abrasf" | "conjunto") só escolhe o XML das NFS-e no
+    formato "abrasf"; NF-e/CT-e seguem o roteamento pelo tipo acima."""
     if isinstance(nfse_obj, NfeProduto):
         return NfeProdutoTransformer()
     if isinstance(nfse_obj, CteOS):
         return CteTransformer()
-    return Abrasf201Transformer() if output_format == "abrasf" else NfeTransformer()
+    if output_format == "abrasf":
+        if nfse_format == NFSE_FORMATO_CONJUNTO:
+            return ConjuntoDadosTransformer()
+        return Abrasf201Transformer()
+    return NfeTransformer()
+
+
+def _validar_nfse_format(nfse_format: str):
+    if nfse_format not in NFSE_FORMATOS:
+        raise ValueError(f"Formato de NFS-e inválido: '{nfse_format}' (use 'abrasf' ou 'conjunto').")
+
+
+def _gravar_xml(transformer, xml_path: str, xml_content: str) -> str:
+    """Grava o XML com o encoding do transformer (UTF-8 em todos, exceto o
+    Conjunto de Dados, ISO-8859-1) e, no Conjunto, com o sufixo `_conjunto`
+    no nome. Devolve o caminho gravado."""
+    if isinstance(transformer, ConjuntoDadosTransformer):
+        xml_path = os.path.join(os.path.dirname(xml_path), nome_xml_conjunto(os.path.basename(xml_path)))
+    with open(xml_path, "w", encoding=getattr(transformer, "output_encoding", "utf-8")) as f:
+        f.write(xml_content)
+    return xml_path
 
 
 def parse_page_spec(spec: str) -> list:
@@ -125,11 +157,14 @@ def parse_page_spec(spec: str) -> list:
     return sorted(paginas)
 
 
-def run_conversion(pdf_path: str, output_xml_path: str, output_format: str = "abrasf", selected_pages: list = None, progress_callback=None, password: str = None):
-    """`password`: senha de abertura, só necessária se o PDF for protegido.
+def run_conversion(pdf_path: str, output_xml_path: str, output_format: str = "abrasf", selected_pages: list = None, progress_callback=None, password: str = None, nfse_format: str = NFSE_FORMATO_ABRASF):
+    """`nfse_format`: "abrasf" (padrão) ou "conjunto" (Conjunto de Dados do
+    Domínio) - XML das NFS-e; ver `_pick_transformer`.
+    `password`: senha de abertura, só necessária se o PDF for protegido.
     Sem ela (ou errada) levanta `PdfProtegidoPorSenhaError`/`PdfSenhaIncorretaError`
     (mensagem em português, nunca vazia). O PDF é aberto a partir de uma cópia
     temporária desprotegida (apagada ao final); a senha nunca é logada."""
+    _validar_nfse_format(nfse_format)
     print(f"[*] Carregando PDF: {pdf_path}")
     with pdf_desprotegido(pdf_path, password) as pdf_legivel:
         nfse_list = SPPdfExtractor(pdf_legivel).parse_multiple()
@@ -158,16 +193,15 @@ def run_conversion(pdf_path: str, output_xml_path: str, output_format: str = "ab
     name_no_ext = base_name.rsplit('.', 1)[0]
 
     for nfse in nfse_list:
-        transformer = _pick_transformer(nfse, output_format)
+        transformer = _pick_transformer(nfse, output_format, nfse_format)
         xml_content = transformer.transform(nfse)
         pag_origem = getattr(nfse, 'pagina_origem', None)
         pag_str = f"_Pagina_{pag_origem}" if pag_origem else ""
         xml_name = f"{name_no_ext}{pag_str}_NF_{nfse.numero}.xml"
         xml_path = os.path.join(base_dir, xml_name)
         
+        xml_path = _gravar_xml(transformer, xml_path, xml_content)
         print(f"[*] Salvando XML: {xml_path}")
-        with open(xml_path, "w", encoding="utf-8") as f:
-            f.write(xml_content)
 
         if nfse.avisos:
             msg = f"[AVISO] Nota {nfse.numero}" + (f" (pág {pag_origem})" if pag_origem else "") + f": {'; '.join(nfse.avisos)}"
@@ -180,8 +214,10 @@ def run_conversion(pdf_path: str, output_xml_path: str, output_format: str = "ab
 
     print(f"[+] Conversão concluída com sucesso! ({len(nfse_list)} notas extraídas)")
 
-def run_batch_conversion(input_dir: str = None, output_dir: str = None, pdf_files: list = None, progress_callback=None, output_format: str = "abrasf", password: str = None, senhas: dict = None, paginas_por_arquivo: dict = None):
-    """`password`: senha única aplicada a todo PDF protegido do lote (CLI
+def run_batch_conversion(input_dir: str = None, output_dir: str = None, pdf_files: list = None, progress_callback=None, output_format: str = "abrasf", password: str = None, senhas: dict = None, paginas_por_arquivo: dict = None, nfse_format: str = NFSE_FORMATO_ABRASF):
+    """`nfse_format`: "abrasf" (padrão) ou "conjunto" - ver `run_conversion`.
+
+    `password`: senha única aplicada a todo PDF protegido do lote (CLI
     `--password`); `senhas`: dict caminho->senha por arquivo (GUI), que tem
     precedência. PDF protegido sem senha / com senha errada falha SÓ aquele
     arquivo (contabilizado em "PDFs Falhos"), sem derrubar os demais.
@@ -190,6 +226,7 @@ def run_batch_conversion(input_dir: str = None, output_dir: str = None, pdf_file
     seleção com vários PDFs). Arquivo presente no dict converte só as notas
     dessas páginas; ausente converte todas. Os nomes dos XMLs seguem o mesmo
     padrão do lote (`nome_xml_lote`)."""
+    _validar_nfse_format(nfse_format)
     if pdf_files:
         files_to_process = pdf_files
         print(f"[*] Iniciando conversão de {len(pdf_files)} arquivos selecionados.")
@@ -254,10 +291,9 @@ def run_batch_conversion(input_dir: str = None, output_dir: str = None, pdf_file
                 pag_origem = getattr(nfse_data, 'pagina_origem', None)
                 xml_name = nome_xml_lote(filename, pag_origem, num_nota)
                 output_xml_path = os.path.join(output_dir, xml_name)
-                transformer = _pick_transformer(nfse_data, output_format)
+                transformer = _pick_transformer(nfse_data, output_format, nfse_format)
                 xml_content = transformer.transform(nfse_data)
-                with open(output_xml_path, "w", encoding="utf-8") as f:
-                    f.write(xml_content)
+                _gravar_xml(transformer, output_xml_path, xml_content)
 
                 if getattr(nfse_data, 'avisos', None):
                     msg = f"[AVISO] {filename} - Nota {num_nota}" + (f" (pág {pag_origem})" if pag_origem else "") + f": {'; '.join(nfse_data.avisos)}"
