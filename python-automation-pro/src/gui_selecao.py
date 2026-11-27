@@ -141,6 +141,19 @@ def caminho_xml_arquivo_unico(pdf_path: str, out_dir: str) -> str:
     return os.path.join(out_dir, f"{base}.xml")
 
 
+# Diálogo "Formato do XML das NFS-e" aberto ao clicar em "Iniciar Conversão".
+ALTURA_DIALOGO_FORMATO_NFSE = 150
+LARGURA_DIALOGO_FORMATO_NFSE = 420
+OPCOES_FORMATO_NFSE = (("abrasf", "ABRASF"), ("conjunto", "CONJUNTO DE DADOS"))
+
+
+def deve_perguntar_formato_nfse(formato_dropdown: str) -> bool:
+    """O diálogo ABRASF x CONJUNTO DE DADOS só aparece com a opção NFS-e do
+    dropdown ("abrasf"): NF-e, CT-e OS e Contrato de Locação têm saída própria
+    e não são afetados pela escolha (seguem direto com "abrasf", o padrão)."""
+    return formato_dropdown == "abrasf"
+
+
 def nome_xml_lote(nome_pdf: str, pagina, numero) -> str:
     """Nome do XML gerado pelo lote — padrão importado pelo usuário no Domínio,
     NÃO mudar: `<pdf sem extensão>[_Pagina_<p>]_NF_<numero>.xml`."""
