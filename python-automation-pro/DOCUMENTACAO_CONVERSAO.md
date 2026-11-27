@@ -1016,6 +1016,61 @@ Colaterais conhecidos, NÃO corrigidos: (a) quando o município nem é lido (vaz
 
 ---
 
+## Saída Conjunto de Dados (Domínio Importador)
+
+Formato alternativo ao ABRASF 2.01 para as **NFS-e** (escolhido na GUI na janela "Formato do XML das NFS-e"; no código, `nfse_format="conjunto"` em `run_conversion`/`run_batch_conversion`). Gera o XML que o **conjunto de dados** do Importador do Domínio (Utilitários > Importação > Importador > Conjunto de dados) lê. O conjunto é uma CONFIGURAÇÃO do importador; o de referência é o do usuário, "NFST-e Salvador - Tomador (P - SN) v3 CRF-CSLL" (`conjunto tomadores v3.xml`), **leiaute 129** "ConsultarNfseResposta" / "CompNfse - Nfse" (tipo X, separador decimal `,`, agrupamento de notas, **sensível a maiúsculas/minúsculas**). Esse leiaute lê o XML da NFS-e da Prefeitura de Salvador (ABRASF 1.0): raiz `ConsultarNfseResposta/ListaNfse/CompNfse/Nfse/InfNfse`, `Servico` direto sob `InfNfse` (sem `DeclaracaoPrestacaoServico`).
+
+- **Transformer:** `ConjuntoDadosTransformer` (`src/transformers/conjunto_dados_transformer.py`) recebe o MESMO `Nfse` do `Abrasf201Transformer` e aplica as mesmas regras/sentinelas (nada é inventado). Roteamento em `_pick_transformer`: só NFS-e com o formato `abrasf`; `NfeProduto` e `CteOS` seguem pelo tipo real.
+- **Arquivo:** um por nota, nome de sempre + `_conjunto` (`<pdf>[_Pagina_<p>]_NF_<n>_conjunto.xml`), gravado em ISO-8859-1 (`<?xml version='1.0' encoding='ISO-8859-1'?>`; caractere fora do Latin-1 vira `&#NNNN;`).
+- **Formatos:** decimais com vírgula e 2 casas (`62082,48`, `0,00`); `Aliquota` em fração como no XML real (`0,02`; 3,78% → `0,0378`) — o conjunto multiplica por 100; `DataEmissao` `AAAA-MM-DDTHH:MM:SS-03:00`, `Competencia` `AAAA-MM-DDT00:00:00-03:00` (o leiaute recorta os 10 primeiros caracteres das duas).
+
+| Tag (caminho sob `InfNfse`) | Origem no modelo `Nfse` | Observação |
+| :--- | :--- | :--- |
+| `Numero` | `numero` | o conjunto usa só os dígitos (9 à direita) |
+| `CodigoVerificacao` | `codigo_verificacao` | `000000000` se vazio (como no ABRASF) → coluna "Chave" |
+| `DataEmissao` / `Competencia` | `data_emissao` / `competencia` (ou emissão) | com `-03:00` |
+| `NaturezaOperacao` | — | `1`, como no ABRASF |
+| `RegimeEspecialTributacao` | `regime_especial_tributacao` / Simples → `6` | omitido sem informação (regra do ABRASF) |
+| `OptanteSimplesNacional` / `IncentivadorCultural` | `optante_simples_nacional` / `incentivador_cultural` | `1`/`2` |
+| `OutrasInformacoes` | — | "Convertido de PDF - Conjunto de Dados" |
+| `Servico/Valores/ValorServicos` … `ValorCsll` | `valores.*` | Valor Contábil, PIS/COFINS/CSLL/IR/INSS retidos |
+| `Servico/Valores/IssRetido` | `iss_retido` | `1` retido, `2` não retido |
+| `Servico/Valores/ValorIss` | `valor_iss` | ISS normal quando `IssRetido=2` |
+| `Servico/Valores/ValorIssRetido` | `valor_iss` se `IssRetido=1`, senão `0,00` | ISS retido (definição "Imposto iss retido") |
+| `Servico/Valores/OutrasRetencoes` | `outras_retencoes` + `valor_contribuicoes_sociais_retidas` | mesma soma do ABRASF |
+| `Servico/Valores/BaseCalculo` / `Aliquota` / `ValorLiquidoNfse` | `valores.*` | |
+| `Servico/Valores/DescontoIncondicionado` / `DescontoCondicionado` | — | `0,00`, como no ABRASF |
+| `Servico/ItemListaServico` | `servico_codigo` | só dígitos, sem zero à esquerda, como no XML de Salvador (4.12 → `412`; 01.05 → `105`) |
+| `Servico/CodigoCnae` | `codigo_cnae` | `0000000` se ausente (como no ABRASF) |
+| `Servico/CodigoTributacaoMunicipio` | `servico_codigo` | mesmo valor do item (o ABRASF faz igual; o código municipal real não é extraído) |
+| `Servico/Discriminacao` | `discriminacao` | → Observação |
+| `Servico/CodigoMunicipio` | incidência (`municipio_incidencia_override` ou município do prestador) | |
+| `PrestadorServico/IdentificacaoPrestador/Cnpj` ou `Cpf` | `prestador.cnpj_cpf` | **com máscara** (`08.154.181/0001-12`); busca o fornecedor (`effornece.cgce_for`) |
+| `PrestadorServico/IdentificacaoPrestador/InscricaoMunicipal` | `prestador.inscricao_municipal` | omitida se vazia |
+| `PrestadorServico/RazaoSocial` | `prestador.razao_social` | sentinela do ABRASF se vazia |
+| `PrestadorServico/Endereco/{Endereco, Numero, Complemento, Bairro, CodigoMunicipio, Uf, Cep}` | `prestador.endereco` | sentinelas do ABRASF ("Não informado", `S/N`, `00000000`); `Complemento` só se lido |
+| `PrestadorServico/Contato/{Telefone, Email}` | `prestador.telefone/email` | só se houver (regra do ABRASF) |
+| `TomadorServico/IdentificacaoTomador/CpfCnpj/CNPJ` ou `CPF` | `tomador.cnpj_cpf` | **MAIÚSCULAS** (leiaute 129, registro 69), com máscara |
+| `TomadorServico/IdentificacaoTomador/InscricaoMunicipal`, `RazaoSocial` | `tomador.*` | |
+| `TomadorServico/Endereco/{Endereco, Numero, Complemento, Bairro, CodigoMunicipio, Uf, CEP}` | `tomador.endereco` | **`CEP` maiúsculo** (registro 70) |
+| `TomadorServico/Contato` | `tomador.telefone/email` | só se houver |
+| `IntermediarioServico/{RazaoSocial, CpfCnpj/Cnpj ou Cpf, InscricaoMunicipal}` | `intermediario` | **omitido** sem intermediário |
+| `OrgaoGerador/{CodigoMunicipio, Uf}` | município/UF do prestador | |
+| `ContrucaoCivil/{CodigoObra, Art}` | — | vazios; grafia `ContrucaoCivil` do leiaute e do XML real |
+
+**Omitidos** (sem equivalente no modelo, não consumidos pelo conjunto): `IdentificacaoRps`, `DataEmissaoRps`, `NfseSubstituida`, `ValorCredito`, `NomeFantasia`, assinatura, `NfseCancelamento`/`NfseSubstituicao`.
+
+**Decisões (leiaute × XML real, 2026-11-27):**
+1. **Caixa das tags do tomador:** o leiaute 129 registra `CpfCnpj/CNPJ`, `CpfCnpj/CPF` e `Endereco/CEP` em MAIÚSCULAS, enquanto o XML real de Salvador ("central do dente hapvida.xml") traz `Cnpj`/`Cep`. Como o conjunto diferencia maiúsculas/minúsculas, segue-se o **leiaute** (é o que o Domínio lê). Nenhuma coluna das definições do conjunto consome esses campos do tomador (só os do prestador), então a escolha não altera o lançamento.
+2. **Máscara do CNPJ/CPF:** o leiaute não define formato (campo caractere); segue o XML real, **com máscara**. O CNPJ do prestador é a chave de busca do fornecedor (`effornece.cgce_for`) — se o Domínio não achar o fornecedor, é este o ponto a conferir.
+3. **`ValorIssRetido`:** existe no leiaute (e é a fonte do ISS retido) mas não no XML real; é emitido sempre (`0,00` sem retenção).
+4. **Logradouro do prestador** (`PrestadorServico/Endereco/Endereco`): não registrado no leiaute 129 (está no XML real e no leiaute 171 do outro conjunto, `ConjuntoDadosTomados.xml`) — emitido como no XML real; o importador ignora tag não mapeada.
+5. **Ordem das tags:** a do XML real (ex.: `Valores` antes de `ItemListaServico`).
+
+**Campos consumidos pelo conjunto** (definições/regras/cálculos do leiaute 129): `InfNfse/Numero`, `DataEmissao`, `Competencia`, `CodigoVerificacao`; `Servico/Discriminacao`; `Valores/ValorServicos`, `Aliquota`, `BaseCalculo`, `ValorIss`, `IssRetido`, `ValorIssRetido`, `ValorIr`, `ValorInss`, `ValorPis`, `ValorCofins`, `ValorCsll`; `PrestadorServico/RazaoSocial`; `IdentificacaoPrestador/Cnpj` (ou `Cpf`), `InscricaoMunicipal`; `PrestadorServico/Endereco/Bairro`, `Numero`, `CodigoMunicipio`, `Cep`, `Uf`; `Confirmacao/DataHoraCancelamento` (só nota cancelada — não gerado). Todos presentes no XML gerado. Testes: `tests/test_conjunto_dados_transformer.py` (estrutura conferida contra uma cópia embutida do leiaute e contra o arquivo do usuário, quando presente) e `tests/test_gui_formato_nfse.py`.
+
+---
+
 ## Contratos de Locação (Formulário → XML)
 
 Geração de XML ABRASF 2.01 diretamente a partir dos dados digitados na GUI, **sem necessidade de PDF**.
