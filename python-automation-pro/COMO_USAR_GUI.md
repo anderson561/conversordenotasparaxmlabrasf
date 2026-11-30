@@ -43,6 +43,12 @@ Siga estes passos para converter PDFs:
    - O campo de texto mostrará o caminho da pasta ou a quantidade de arquivos selecionados.
 2. **Selecionar Pasta de Saída**: Clique no ícone ao lado do campo "Pasta de Saída". Selecione onde os XMLs serão salvos.
 3. **Iniciar Conversão**: Clique no botão **"Iniciar Conversão"**.
+4. **Formato do XML das NFS-e** (só com "Tipo de Arquivo" = NFS-e): abre a janela **"Formato do XML das NFS-e"** com três botões:
+   - **ABRASF** — o XML ABRASF 2.01 de sempre (`..._NF_<número>.xml`).
+   - **CONJUNTO DE DADOS** — o XML lido pelo conjunto de dados do Importador do Domínio (Utilitários > Importação > Importador > Conjunto de dados; leiaute "ConsultarNfseResposta" da NFS-e de Salvador). Os arquivos saem com `_conjunto` no fim do nome (`..._NF_<número>_conjunto.xml`).
+   - **Cancelar** — nada é convertido.
+
+   A conversão só começa depois da escolha; o log mostra o formato escolhido. NF-e (DANFE) e DACTE OS que estejam no mesmo PDF continuam virando XML NF-e/CT-e, qualquer que seja a escolha. Nas opções NF-e, CT-e OS e Contrato de Locação a janela não aparece.
 
 ### Selecionar páginas de um PDF com várias notas
 

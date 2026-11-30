@@ -104,6 +104,7 @@ Prioridade: **M** = obrigatório (já entregue e coberto); **D** = desejável. T
 | RF-056 | Opção "somente CT-e OS" (GUI "CT-e OS (DACTE OS - Modelo 67)"; CLI `--format cteos`). | Só os DACTE OS geram XML; uma linha de log por página ignorada; sem nenhum DACTE OS → mensagem clara, código 1, nenhum XML. |
 | RF-057 | Opção NF-e de serviço (`--format nfe`). | Usa o transformer NF-e para documentos de serviço (legado). Uso atual **A confirmar**. |
 | RF-058 | Campos obrigatórios para o Domínio nunca vazios. | Razão social, endereço, número, bairro, CEP preenchidos com padrão neutro (ex.: "Não informado", `S/N`, `00000000`) quando não lidos. |
+| RF-05A | Saída **Conjunto de Dados** do Domínio para NFS-e (leiaute 129 "ConsultarNfseResposta" do Importador). | Raiz `ConsultarNfseResposta/ListaNfse/CompNfse`, ISO-8859-1, vírgula decimal, alíquota em fração, datas `-03:00`, CNPJ/CPF mascarado, caixa das tags do leiaute; um arquivo por nota `..._NF_<n>_conjunto.xml`; NF-e/CT-e inalterados. |
 | RF-059 | XML de **contrato de locação**. | Locador → `Tomador`; locatário → `Prestador`; `Numero` = ano; `CodigoVerificacao` = `CONTRATO`; item `0601`; `ValorIss` = mensal × alíquota; arquivo `CONTRATO_LOCACAO_<ANO>.xml`. |
 
 ### 2.6 Avisos e relatórios
@@ -124,6 +125,7 @@ Prioridade: **M** = obrigatório (já entregue e coberto); **D** = desejável. T
 | RF-072 | Progresso e log em tela. | Barra de progresso e log por arquivo; exceções aparecem no log da janela. |
 | RF-073 | Seleção de notas (um ou vários PDFs). | Ver RF-007; botões "Converter selecionadas", "Marcar/limpar todas", "Converter todas as válidas", "Cancelar". |
 | RF-074 | Diálogo de senha. | Ver RF-008. |
+| RF-075 | Escolha do formato das NFS-e ao clicar em "Iniciar Conversão". | Com "Tipo de Arquivo" = NFS-e: diálogo modal **ABRASF** / **CONJUNTO DE DADOS** / **Cancelar** antes de converter; demais tipos seguem direto. |
 
 ### 2.8 Linha de comando (CLI)
 

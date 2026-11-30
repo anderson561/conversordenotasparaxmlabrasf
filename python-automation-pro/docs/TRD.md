@@ -74,6 +74,7 @@ Princípios arquiteturais em vigor:
 | `src/models/cte_os_model.py` | 124 | `CteOS`, modal rodoviário, impostos/retenções. |
 | `src/models/contrato_locacao_model.py` | 52 | `ContratoLocacao`. |
 | `src/transformers/abrasf_transformer.py` | 260 | XML ABRASF 2.01 (`CompNfse`, `ListaNfse`). |
+| `src/transformers/conjunto_dados_transformer.py` | 240 | XML "Conjunto de Dados" do Importador do Domínio (leiaute 129, NFS-e de Salvador, ISO-8859-1); escolhido por `nfse_format="conjunto"` em `_pick_transformer`; o pipeline grava com o `output_encoding` do transformer e o sufixo `_conjunto`. |
 | `src/transformers/nfe_produto_transformer.py` | 290 | XML NF-e 4.00 de DANFE. |
 | `src/transformers/cte_transformer.py` | 333 | XML CT-e OS 4.00 (`cteOSProc`). |
 | `src/transformers/nfe_transformer.py` | 198 | NF-e a partir de `Nfse` (opção `--format nfe`). |

@@ -6,6 +6,8 @@ from src.main import run_batch_conversion, run_contrato_conversion, separar_por_
 from src.gui_selecao import (
     LARGURA_DIALOGO, AnaliseArquivo, altura_dialogo, analise_de_notas, deve_mostrar_dialogo,
     caminho_xml_arquivo_unico, montar_grupos, montar_paginas_por_arquivo, nao_selecionaveis,
+    ALTURA_DIALOGO_FORMATO_NFSE, LARGURA_DIALOGO_FORMATO_NFSE, OPCOES_FORMATO_NFSE,
+    deve_perguntar_formato_nfse,
 )
 from src.models.contrato_locacao_model import ContratoLocacao, EntidadeContrato
 from src.version import APP_VERSION
@@ -476,6 +478,63 @@ def main(page: ft.Page):
     # Processamento principal
     # ---------------------------------------------------------------
     def start_processing(e):
+        """Clique em "Iniciar Conversão": com a opção NFS-e do dropdown, pergunta
+        antes o formato do XML (ABRASF x CONJUNTO DE DADOS do Domínio); nas
+        demais opções segue direto (a escolha não se aplica a elas)."""
+        if not deve_perguntar_formato_nfse(format_dropdown.value):
+            iniciar_conversao("abrasf")
+            return
+        try:
+            escolher_formato_nfse(iniciar_conversao)
+        except Exception as ex:
+            add_log(f"[ERRO] Não foi possível abrir a escolha de formato: {descrever_erro(ex)}", "red")
+
+    def escolher_formato_nfse(ao_escolher):
+        """Diálogo modal ABRASF / CONJUNTO DE DADOS / Cancelar; só depois da
+        escolha a conversão começa, com o formato escolhido."""
+        def fechar():
+            dlg.open = False
+            page.update()
+
+        def escolher(formato):
+            def handler(ev):
+                fechar()
+                try:
+                    ao_escolher(formato)
+                except Exception as ex:
+                    add_log(f"[ERRO] {descrever_erro(ex)}", "red")
+            return handler
+
+        def cancelar(ev):
+            fechar()
+            status_text.value = "Conversão cancelada."
+            add_log("[*] Conversão cancelada: nenhum formato escolhido.", "orange")
+
+        botoes = [ft.ElevatedButton(rotulo, on_click=escolher(valor)) for valor, rotulo in OPCOES_FORMATO_NFSE]
+        # Altura SEMPRE explícita: `height=None` colapsa o AlertDialog no Flet
+        # desktop (ver o comentário de 2026-09-16 na seleção de páginas).
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Formato do XML das NFS-e"),
+            content=ft.Container(
+                content=ft.Column(
+                    [
+                        ft.Text("Escolha o formato de saída das notas fiscais de serviço:"),
+                        ft.Row(botoes, wrap=True),
+                    ],
+                    tight=True,
+                ),
+                height=ALTURA_DIALOGO_FORMATO_NFSE,
+                width=LARGURA_DIALOGO_FORMATO_NFSE,
+            ),
+            actions=[ft.TextButton("Cancelar", on_click=cancelar)],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        page.overlay.append(dlg)
+        dlg.open = True
+        page.update()
+
+    def iniciar_conversao(nfse_formato):
         is_contrato = format_dropdown.value == "contrato_locacao"
 
         # Validação de saída
@@ -533,6 +592,9 @@ def main(page: ft.Page):
             progress_bar.visible = True
             log_area.controls.clear()
             add_log("[*] Iniciando processamento...", "blue")
+            if format_dropdown.value == "abrasf":
+                add_log("[*] Formato do XML das NFS-e: "
+                        + ("CONJUNTO DE DADOS (Domínio)" if nfse_formato == "conjunto" else "ABRASF 2.01"), "blue")
             for aviso in avisos_iniciais:
                 add_log(aviso, "orange")
             page.update()
@@ -589,7 +651,8 @@ def main(page: ft.Page):
                                 output_format=format_dropdown.value,
                                 selected_pages=selected_pages,
                                 progress_callback=update_progress,
-                                password=senhas.get(files_to_check[0])
+                                password=senhas.get(files_to_check[0]),
+                                nfse_format=nfse_formato,
                             )
                             update_progress(1.0, f"[+] Concluído! XMLs gerados em {out_dir}")
                         else:
@@ -607,6 +670,7 @@ def main(page: ft.Page):
                                 progress_callback=update_progress,
                                 output_format=format_dropdown.value,
                                 senhas=senhas,
+                                nfse_format=nfse_formato,
                                 **entrada
                             )
 
