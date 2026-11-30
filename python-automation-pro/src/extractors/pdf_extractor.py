@@ -14025,6 +14025,83 @@ class SPPdfExtractor:
             valor_liquido_nfse=liquido or serv,
         )
 
+    _RE_DOC_REFORMA = r'(?<![\d.])(\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}|\d{3}\.?\d{3}\.?\d{3}-?\d{2})(?![\d])'
+    _RE_ROTULO_REFORMA = re.compile(
+        r'^(?:CNPJ\s*/\s*CPF|Indicador\s+Municipal|Telefone|Endere[çc]o|Munic[íi]pio|C[óo]digo\s+IBGE|'
+        r'Nome\s*/)', re.IGNORECASE)
+
+    def _reforma_razao_prestador_antes_cabecalho(self, antes: str, cnpj: str) -> Optional[str]:
+        """DANFSe v2.0 escaneada em que o OCR despeja "CNPJ / Nome / Endereço"
+        do PRESTADOR ANTES do cabeçalho "PRESTADOR / FORNECEDOR" (achado real
+        2026-11-30, "Scan2026-11-30_094658.pdf" pág. 3, NF 2, MEI RAFAEL MOTA
+        DOS SANTOS — razão saía "Salvador").
+
+        Só aceita quando o trecho anterior ao cabeçalho traz EXATAMENTE um
+        rótulo "Nome / Nome Empresarial" e o CNPJ (válido) já atribuído ao
+        prestador impresso nele — prova de que aquele rótulo é o do
+        prestador. O nome é a linha seguinte ao rótulo, como impresso (no MEI
+        o prefixo do CNPJ faz parte do nome empresarial)."""
+        if not self._validate_cnpj_cpf(cnpj):
+            return None
+        rotulos = list(re.finditer(r'Nome\s*/\s*Nome\s+Empresaria\w?[ \t]*\n', antes, re.IGNORECASE))
+        if len(rotulos) != 1:
+            return None
+        if not any(re.sub(r'\D', '', m.group(1)) == cnpj
+                   for m in re.finditer(self._RE_DOC_REFORMA, antes)):
+            return None
+        linhas = [ln.strip() for ln in antes[rotulos[0].end():].split('\n') if ln.strip()]
+        cand = linhas[0] if linhas else ''
+        if not re.search(r'[A-Za-zÀ-ú]{2,}\s+[A-Za-zÀ-ú]{2,}', cand) or self._RE_ROTULO_REFORMA.match(cand) \
+                or '/' in cand:
+            return None
+        return cand
+
+    def _reforma_prestador_cabecalho_ruidoso(self, ate_tomador: str) -> Optional[tuple]:
+        """(CNPJ, razão) do PRESTADOR quando o OCR troca a barra do cabeçalho
+        por ruído ("PRESTADOR! FORNECEDOR" — achado real 2026-11-30,
+        "Scan2026-11-30_094658.pdf" pág. 5, NF 149367, CHAVES NA MAO LTDA.).
+
+        Lê só CNPJ (o 1º que passa no dígito verificador) e o nome. Com as
+        colunas fundidas na mesma linha ("NOME / NOME EMPRESARIAL MUNICÍPIO /
+        SIGLA UF CÓDIGO IBGE / CEP" -> "<razão> <município> / <UF> <IBGE> /
+        <CEP>"), o município é cortado pelo MENOR sufixo cujo código IBGE
+        resolvido bate exatamente com o impresso na linha; sem essa prova,
+        nenhum nome é aceito."""
+        m_cab = re.search(r'PRESTADOR[ \t]*[^\w\s/]{1,2}[ \t]*FORNECEDOR', ate_tomador, re.IGNORECASE)
+        if not m_cab:
+            return None
+        bloco = ate_tomador[m_cab.end():]
+        cnpj = next((d for d in (re.sub(r'\D', '', m.group(1)) for m in re.finditer(self._RE_DOC_REFORMA, bloco))
+                     if self._validate_cnpj_cpf(d)), '')
+        m_rot = re.search(r'^[ \t]*Nome\s*/\s*Nome\s+Empresaria\w?([^\n]*)\n', bloco, re.IGNORECASE | re.MULTILINE)
+        if not m_rot:
+            return None
+        linhas = [ln.strip() for ln in bloco[m_rot.end():].split('\n') if ln.strip()]
+        valor = linhas[0] if linhas else ''
+        razao = ''
+        if re.search(r'Munic', m_rot.group(1), re.IGNORECASE):
+            m_f = re.match(r'^(.+?)\s*/\s*([A-Za-z]{2})\s+(\d{7}|\d{2}\.\d{5})\s*[|!/]\s*[\d.\-]{8,10}$', valor)
+            if not m_f:
+                return None
+            palavras = m_f.group(1).split()
+            ibge = re.sub(r'\D', '', m_f.group(3))
+            for n in (1, 2, 3, 4):
+                if n >= len(palavras):
+                    break
+                cand_mun = ' '.join(palavras[-n:])
+                if _ibge_resolver.extract_and_validate(cand_mun, m_f.group(2).upper(),
+                                                       city_hint=cand_mun) == ibge:
+                    razao = ' '.join(palavras[:-n])
+                    break
+        elif '/' not in valor and not self._RE_ROTULO_REFORMA.match(valor):
+            razao = valor
+        # "LTDA." com o ponto lido como vírgula (separador visual antes do
+        # município fundido): a abreviatura nunca termina em vírgula.
+        razao = re.sub(r'\bLTDA\s*,$', 'LTDA.', razao).rstrip(' ,')
+        if not re.search(r'[A-Za-zÀ-ú]{2,}\s+[A-Za-zÀ-ú]{2,}', razao):
+            return None
+        return cnpj, razao
+
     def _extrair_entidade_nacional_reforma(self, is_prestador: bool,
                                            is_intermediario: bool = False) -> Optional[Entidade]:
         """Extrai prestador/tomador/intermediário da DANFSe v2.0 (pós-reforma).
@@ -14572,6 +14649,7 @@ class SPPdfExtractor:
         # OUTRO município - achado real: "Freitas" e "de Freitas" sozinhos
         # resolvem para Salvador; só "Lauro de Freitas" completo bate o
         # "29.19207" impresso na nota).
+        razao_da_linha_fundida = None
         if not razao or not municipio:
             for linha in bloco.split('\n'):
                 linha = linha.strip()
@@ -14619,6 +14697,7 @@ class SPPdfExtractor:
 
                 if not razao:
                     razao = antes.strip()
+                    razao_da_linha_fundida = razao
                 if not municipio and municipio_f:
                     municipio = municipio_f
                     uf = uf_fundido
@@ -14758,6 +14837,32 @@ class SPPdfExtractor:
         # do IBGE), então a UF vem do próprio código impresso.
         if not uf and len(cod_mun) == 7:
             uf = next((u for u, p in _ibge_resolver.UF_PREFIXES.items() if p == cod_mun[:2]), '')
+
+        # Razão social do PRESTADOR em DANFSe v2.0 ESCANEADA cuja ordem de
+        # leitura tira o nome do bloco (achado real 2026-11-30, lote PORTO
+        # UNO, "Scan2026-11-30_094658.pdf" págs. 3 e 5). Só razão social (e,
+        # na pág. 5, o CNPJ lido junto) — os demais campos seguem o caminho
+        # de sempre.
+        if is_prestador and m_tom:
+            if m_prest and razao_da_linha_fundida and municipio \
+                    and razao_da_linha_fundida.casefold() == municipio.casefold():
+                # Pág. 3 (NF 2, MEI): "CNPJ / Nome / Endereço" do prestador
+                # saem ANTES do cabeçalho "PRESTADOR / FORNECEDOR"; o bloco só
+                # tem as colunas da direita e a linha fundida "<razão> <mun> /
+                # <UF>" era o próprio "Salvador / BA" — a razão saía o
+                # município.
+                razao_cab = self._reforma_razao_prestador_antes_cabecalho(t[:m_prest.start()], cnpj)
+                if razao_cab:
+                    razao = razao_cab
+            elif not m_prest and not razao:
+                # Pág. 5 (NF 149367): OCR lê a barra do cabeçalho como "!"
+                # ("PRESTADOR! FORNECEDOR") e o prestador saía "Não
+                # Identificado" com CNPJ zerado.
+                ident = self._reforma_prestador_cabecalho_ruidoso(t[:m_tom.start()])
+                if ident:
+                    cnpj_cab, razao = ident
+                    if cnpj_cab and not self._validate_cnpj_cpf(cnpj):
+                        cnpj = cnpj_cab
 
         return Entidade(
             cnpj_cpf=cnpj,
