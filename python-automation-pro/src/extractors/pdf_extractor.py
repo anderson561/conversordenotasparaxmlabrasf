@@ -35,6 +35,7 @@ from . import localiza_fatura as _localiza
 from . import danfe_produto_texto as _danfe_txt
 from . import ribeirao_pires_texto as _rp
 from . import natal_nfse as _natal
+from . import campinas_novanfse as _campinas_nova
 from . import eldorado_do_sul_nfse as _eldorado
 from . import danfse_rotulos_imagem as _danfse_rot
 from datetime import datetime
@@ -1266,6 +1267,12 @@ class SPPdfExtractor:
             return LAYOUT_OSASCO_NFSE
         if re.search(r'NFSe\s+Campinas|Prefeitura\s+Municipal\s+Campinas|Nota\s+Fiscal\s+de\s+Servi[cç]os\s+eletr[oôó0]nica\s+de\s+Campinas', t, re.IGNORECASE):
             return LAYOUT_CAMPINAS
+        # Portal NOVO de Campinas (novanfse.campinas.sp.gov.br): cabeçalho
+        # "PREFEITURA MUNICIPAL DE CAMPINAS" (com "DE"), que o padrão acima
+        # não casa - sub-template do mesmo layout, parsing em
+        # `campinas_novanfse.py` (ver `_parse_campinas_novanfse`).
+        if _campinas_nova.eh_campinas_novanfse(t):
+            return LAYOUT_CAMPINAS
         # João Pessoa/PB (NFSe oficial da Secretaria da Receita Municipal) -
         # marca exclusiva do cabeçalho oficial, checada antes de qualquer
         # fallback amplo por ser específica o bastante ("Prefeitura
@@ -1812,6 +1819,12 @@ class SPPdfExtractor:
                 r'PRESTADOR\s+DO\s+SERVI[CÇ]O|Chave\s+NFS-?e|Autenticador\s*:', t, re.IGNORECASE):
             return LAYOUT_OSASCO_NFSE
         if re.search(r'NFSe\s+Campinas|Prefeitura\s+Municipal\s+Campinas|Nota\s+Fiscal\s+de\s+Servi[cç]os\s+eletr[oôó0]nica\s+de\s+Campinas', t, re.IGNORECASE):
+            return LAYOUT_CAMPINAS
+        # Portal NOVO de Campinas (novanfse.campinas.sp.gov.br): cabeçalho
+        # "PREFEITURA MUNICIPAL DE CAMPINAS" (com "DE"), que o padrão acima
+        # não casa - sub-template do mesmo layout, parsing em
+        # `campinas_novanfse.py` (ver `_parse_campinas_novanfse`).
+        if _campinas_nova.eh_campinas_novanfse(t):
             return LAYOUT_CAMPINAS
         # João Pessoa/PB (NFSe oficial da Secretaria da Receita Municipal) -
         # marca exclusiva do cabeçalho oficial, checada antes de qualquer
@@ -3282,6 +3295,54 @@ class SPPdfExtractor:
             valor_liquido_nfse=liquido,
             desconto_incondicionado=desc_inc,
             desconto_condicionado=desc_cond,
+        )
+
+    # ------------------------------------------------------------------
+    # LAYOUT_CAMPINAS, portal novo (ver campinas_novanfse.py)
+    # ------------------------------------------------------------------
+
+    def _parse_campinas_novanfse(self) -> Nfse:
+        """NFS-e de Campinas/SP do portal novo (novanfse.campinas.sp.gov.br).
+        Os rótulos da nota são desenho (só os valores estão na camada de
+        texto) e o pdfminer embaralha a grade de tributos, então os campos
+        são lidos do texto reconstruído linha a linha pelas coordenadas das
+        palavras (`campinas_novanfse.texto_por_linhas`). Sem texto por linha
+        (página escaneada, PDF indisponível) cai no texto da página - a grade
+        não fecha e os tributos saem 0,00 com aviso, nunca deslocados."""
+        import os
+        texto = ''
+        if not getattr(self, 'from_ocr', False) and self.pdf_path and os.path.exists(self.pdf_path):
+            try:
+                texto = _campinas_nova.texto_por_linhas(
+                    self.pdf_path, (getattr(self, '_pagina_hint', None) or 1) - 1)
+            except Exception as e:
+                logger.warning("Campinas (novanfse): leitura linha a linha falhou: %s", e)
+                texto = ''
+        if not _campinas_nova.eh_campinas_novanfse(texto):
+            texto = self.raw_text
+        nota = _campinas_nova.extrair(texto, _ibge_resolver, self._validate_cnpj_cpf)
+        avisos = list(nota.avisos)
+        if re.search(self.NOTA_CANCELADA_PATTERN, texto, re.IGNORECASE | re.MULTILINE):
+            avisos.append(
+                "Documento traz indicação de CANCELAMENTO/desistência do serviço - valores "
+                "extraídos normalmente da nota, mas confira se ela deve mesmo ser escriturada "
+                "antes de importar no sistema contábil")
+        for papel, ent in (('prestador', nota.prestador), ('tomador', nota.tomador)):
+            end = ent.endereco
+            aviso = _ibge_resolver.aviso_fallback_capital(end.municipio, end.uf, end.codigo_municipio, papel)
+            if aviso and aviso not in avisos:
+                avisos.append(aviso)
+        return Nfse(
+            numero=nota.numero,
+            codigo_verificacao=nota.codigo_verificacao,
+            data_emissao=nota.data_emissao,
+            competencia=nota.competencia,
+            prestador=nota.prestador,
+            tomador=nota.tomador,
+            discriminacao=nota.discriminacao,
+            servico_codigo=nota.codigo_servico,
+            valores=nota.valores,
+            avisos=avisos,
         )
 
     # ------------------------------------------------------------------
@@ -27282,6 +27343,11 @@ class SPPdfExtractor:
             # de qualquer NFS-e - retorna um `NfeProduto`, não um `Nfse`. Ver
             # LAYOUT_DANFE_PRODUTO/`_parse_danfe_produto`.
             return self._parse_danfe_produto()
+
+        if self.layout == LAYOUT_CAMPINAS and _campinas_nova.eh_campinas_novanfse(self.raw_text):
+            # Campinas/SP, portal novo (novanfse): parsing completo em
+            # `campinas_novanfse.py` - ver `_parse_campinas_novanfse`.
+            return self._parse_campinas_novanfse()
 
         if self.layout == LAYOUT_NATAL:
             # NFS-e de Natal/RN: parsing completo em `natal_nfse.py`, sem passar
