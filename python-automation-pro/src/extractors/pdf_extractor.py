@@ -4841,6 +4841,8 @@ class SPPdfExtractor:
             # dados bancários do prestador não fazem parte da descrição do
             # serviço. "SSA_" para nos marcadores sintéticos de recorte
             # anexados ao FIM do texto da página (ver `_ocr_page`).
+            if 'SSA_DISCRIMINACAO_ILEGIVEL' in t:
+                return "Serviços prestados conforme nota fiscal."
             m = re.search(
                 r'DISCRIMINA[\s\S]{0,25}?I[ÇC][OÕ]S\s*\n+(.*?)'
                 r'(?=\n\s*IR\s*\(|BANCO\s+BRADESCO|DADOS\s+BANC[ÁA]RIOS|VALOR\s+TOTAL\s+DA\s+NOTA|\nSSA_|$)',
@@ -19551,6 +19553,23 @@ class SPPdfExtractor:
                     if base == 0.0:
                         base = val_serv
 
+            # Achado real 2026-12-04 (nota nº 00069657, SERVDONTO -> SOHO
+            # RESTAURANTE): marca d'água sobre "Valor do ISS" e sobre metade
+            # da 2ª linha da grade — nenhuma grade casa e Alíquota/ISS ficavam
+            # zerados com aviso. Só com o marcador da marca d'água sobre o
+            # tomador (`_ocr_page`): Alíquota e ISS por duas identidades com
+            # valores LIDOS (ver `salvador_marca_agua.grade_por_identidade`);
+            # o texto fixo "será RETIDO pelo Tomador" marca o ISS retido.
+            iss_retido_ssa = False
+            if 'SSA_MARCA_AGUA_TOMADOR' in t and not m_grid and not aliq and not iss:
+                from . import salvador_marca_agua as _ssa_ma
+                identidade = _ssa_ma.grade_por_identidade(t, val_serv, base)
+                if identidade:
+                    aliq, iss, liquido = identidade
+                    inss = pis = cofins = ir = csll = outras = 0.0
+                    iss_retido_ssa = True
+                    self._salvador_aliquota_iss_zerada = False
+
             return Valores(
                 valor_servicos=val_serv,
                 valor_deducoes=deducoes,
@@ -19558,6 +19577,8 @@ class SPPdfExtractor:
                 valor_ir=ir, valor_csll=csll, outras_retencoes=outras,
                 base_calculo=base, aliquota=aliq, valor_iss=iss,
                 valor_liquido_nfse=liquido,
+                iss_retido=iss_retido_ssa,
+                valor_iss_retido=iss if iss_retido_ssa else 0.0,
             )
 
         if self.layout == LAYOUT_LAURO_FREITAS:
@@ -21653,7 +21674,28 @@ class SPPdfExtractor:
                         prestador_text = self._ocr_recut_prestador_marca_agua_salvador(page, best_angle)
                         if prestador_text:
                             best_text = f"{prestador_text}\n{best_text}"
-                        codigo_text = self._ocr_recut_codigo_verificacao_marca_agua_salvador(page)
+                        # Achado real 2026-12-04 (nota nº 00069657, SERVDONTO
+                        # -> SOHO RESTAURANTE): a marca d'água destrói TAMBÉM o
+                        # rótulo "TOMADOR DE SERVIÇOS" (`m_tom` vazio) — nenhum
+                        # bloco de entidade sobra, o recorte acima não fecha o
+                        # CNPJ do prestador e a IM do prestador vaza para o
+                        # tomador. Só nesse caso (evidência dupla), os dois
+                        # blocos por maioria de releituras e o Código de
+                        # Verificação por maioria; o marcador libera a grade
+                        # por identidade em `_extrair_valores` e os avisos.
+                        marca_agua_tomador = not m_tom and not prestador_text
+                        codigo_text = None
+                        if marca_agua_tomador:
+                            from . import salvador_marca_agua as _ssa_ma
+                            entidades_text, avisos_ma = self._ocr_recut_entidades_marca_agua_salvador(page, best_angle)
+                            if entidades_text:
+                                best_text = f"{entidades_text}{best_text}"
+                            best_text = f"{best_text}\n{_ssa_ma.MARCADOR_EVIDENCIA}"
+                            for aviso_ma in avisos_ma:
+                                best_text = f"{best_text}\n{_ssa_ma.MARCADOR_AVISO} {aviso_ma}"
+                            codigo_text = self._ocr_recut_codigo_verificacao_votado_marca_agua_salvador(page)
+                        if not codigo_text:
+                            codigo_text = self._ocr_recut_codigo_verificacao_marca_agua_salvador(page)
                         if codigo_text:
                             best_text = f"Código de Verificação: {codigo_text}\n{best_text}"
 
@@ -21664,7 +21706,15 @@ class SPPdfExtractor:
                     # cai no fallback de zeros (achado real, nota nº
                     # 00039029: base_calculo zerava JUNTO com valor_servicos
                     # porque o fallback antigo herda `base = val_serv`).
-                    if not re.search(r'VALOR\s+TOTAL\s+DA\s+NOTA\s*[=:]\s*R\$?\s*[\d\.,]+', best_text, re.IGNORECASE):
+                    # Com o marcador da marca d'água sobre o tomador (acima),
+                    # exige também o valor COMPLETO ("1.529,00"): na nota nº
+                    # 00069657 a linha sai "R$ 529," — casava o regex antigo
+                    # e o recorte (que lê "1.529,00") nunca rodava.
+                    _ssa_ma_evid = 'SSA_MARCA_AGUA_TOMADOR' in best_text
+                    if not re.search(r'VALOR\s+TOTAL\s+DA\s+NOTA\s*[=:]\s*R\$?\s*[\d\.,]+', best_text, re.IGNORECASE) \
+                            or (_ssa_ma_evid and not re.search(
+                                r'VALOR\s+TOTAL\s+DA\s+NOTA\s*[=:]\s*R\$?\s*\d{1,3}(?:\.\d{3})*,\d{2}\b',
+                                best_text, re.IGNORECASE)):
                         valor_total_text = self._ocr_recut_valor_total_marca_agua_salvador(page)
                         if valor_total_text:
                             best_text = f"{valor_total_text}\n{best_text}"
@@ -21703,6 +21753,13 @@ class SPPdfExtractor:
                                     disc_text = self._ocr_recut_discriminacao_salvador(page, palavras_ssa)
                                     if disc_text:
                                         best_text = f"{best_text}\n{disc_text}"
+                                    elif 'SSA_MARCA_AGUA_TOMADOR' in best_text:
+                                        # Nota nº 00069657: a faixa diagonal da
+                                        # marca d'água corta as 2 linhas do
+                                        # serviço; nenhuma releitura (zoom 6-10,
+                                        # mediana 3-9, PSM 4/6) concorda nas
+                                        # palavras cobertas -> sentinela + aviso.
+                                        best_text = f"{best_text}\nSSA_DISCRIMINACAO_ILEGIVEL"
 
                 # Simões Filho/BA: recorta e reprocessa em zoom alto o bloco do
                 # PRESTADOR (Endereço/CEP/Inscrição Municipal) — a leitura de
@@ -24229,6 +24286,118 @@ class SPPdfExtractor:
                     )
 
             return "\n".join(blocos_saida) if blocos_saida else None
+        except Exception:
+            return None
+
+    # Releituras de uma faixa sob a marca d'água: cada combinação acerta
+    # campos diferentes (ver `salvador_marca_agua`), por isso todas votam.
+    _SSA_MARCA_AGUA_ZOOMS = (6.0, 8.0, 10.0)
+    _SSA_MARCA_AGUA_KERNELS = (3, 5, 7, 9)
+    _SSA_MARCA_AGUA_PSMS = (4, 6)
+
+    def _ocr_recut_entidades_marca_agua_salvador(self, page, angle: int = 0):
+        """Blocos PRESTADOR e TOMADOR por maioria entre releituras, quando a
+        marca d'água destrói os DOIS rótulos de entidade (achado real
+        2026-12-04, nota nº 00069657, SERVDONTO -> SOHO RESTAURANTE: "PRESDAD
+        RVIÇOS" e "TOMADOR DE SERV s UIREN"). Faixas ancoradas no zoom 3
+        (título "...ELETRÔNICA" -> "TOMADOR" -> "DISCRIMINAÇÃO", mesmas
+        âncoras de `_ocr_recut_prestador_marca_agua_salvador`), cada uma lida
+        em zoom 6/8/10 × mediana 3/5/7/9 × PSM 4/6; os campos saem de
+        `salvador_marca_agua.bloco_entidade`. Devolve (texto a prepender,
+        avisos); ('', []) quando nenhum bloco fecha CNPJ + razão."""
+        try:
+            import pymupdf
+            import pytesseract
+            from PIL import Image, ImageFilter
+            import io
+            from . import salvador_marca_agua as _ssa_ma
+
+            if angle or _render_excede_limite_pil(page, 3.0):
+                return '', []
+            pix_l = page.get_pixmap(matrix=pymupdf.Matrix(3.0, 3.0))
+            data = pytesseract.image_to_data(Image.open(io.BytesIO(pix_l.tobytes("png"))), lang='por',
+                                             output_type=pytesseract.Output.DICT)
+
+            def _topo(padrao, depois=-1):
+                return next((data['top'][i] for i, tx in enumerate(data['text'])
+                             if tx and re.search(padrao, tx, re.IGNORECASE) and data['top'][i] > depois), None)
+
+            y_titulo = _topo(r'ELETR')
+            y_tomador = _topo(r'^TOMADOR$', y_titulo if y_titulo is not None else -1)
+            y_disc = _topo(r'DISCRIMINA', y_tomador if y_tomador is not None else -1)
+            if None in (y_titulo, y_tomador, y_disc):
+                return '', []
+
+            def _leituras(y0, y1):
+                clip = pymupdf.Rect(page.rect.x0, page.rect.y0 + y0 / 3.0, page.rect.x1, page.rect.y0 + y1 / 3.0)
+                saida = []
+                for zoom in self._SSA_MARCA_AGUA_ZOOMS:
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip)
+                    img = Image.open(io.BytesIO(pix.tobytes("png"))).convert('L')
+                    for kernel in self._SSA_MARCA_AGUA_KERNELS:
+                        filtrada = img.filter(ImageFilter.MedianFilter(kernel))
+                        for psm in self._SSA_MARCA_AGUA_PSMS:
+                            saida.append(pytesseract.image_to_string(filtrada, lang='por', config=f'--psm {psm}'))
+                return saida
+
+            avisos = []
+            prestador = _ssa_ma.bloco_entidade('PRESTADOR DE SERVIÇOS', _leituras(y_titulo, y_tomador),
+                                               self._validate_cnpj_cpf, avisos)
+            if not prestador:
+                return '', []
+            tomador = _ssa_ma.bloco_entidade('TOMADOR DE SERVIÇOS', _leituras(y_tomador, y_disc),
+                                             self._validate_cnpj_cpf, avisos)
+            if not tomador:
+                return '', []
+            return f"{prestador}{tomador}", avisos
+        except Exception:
+            return '', []
+
+    @staticmethod
+    def _ocr_recut_codigo_verificacao_votado_marca_agua_salvador(page) -> Optional[str]:
+        """Código de Verificação por maioria quando a marca d'água cobre a
+        caixa de cabeçalho: `_ocr_recut_codigo_verificacao_marca_agua_salvador`
+        devolve a 1ª leitura no formato — na nota nº 00069657 "MMVB-DOQC",
+        impresso "MMVB-D6QC". Mesma faixa (à direita de "Nota Salvador"),
+        lida em zoom 8/10/12 × mediana 5..15 × PSM 6/7 (hífen opcional);
+        medido nesta nota: "D6QC" 16 leituras, "DOQC" 9. Exige 3+ votos e
+        vantagem estrita; senão `None` (fica a leitura de antes)."""
+        try:
+            import pymupdf
+            import pytesseract
+            from PIL import Image, ImageFilter
+            import io
+            from collections import Counter
+
+            if _render_excede_limite_pil(page, 3.0):
+                return None
+            pix_l = page.get_pixmap(matrix=pymupdf.Matrix(3.0, 3.0))
+            data = pytesseract.image_to_data(Image.open(io.BytesIO(pix_l.tobytes("png"))), lang='por',
+                                             output_type=pytesseract.Output.DICT)
+            tx = data['text']
+            i = next((i for i in range(1, len(tx)) if tx[i] and re.search(r'Salvador', tx[i], re.IGNORECASE)
+                      and tx[i - 1] and re.search(r'Nota', tx[i - 1], re.IGNORECASE)), None)
+            if i is None:
+                return None
+            r = page.rect
+            clip = pymupdf.Rect(r.x0 + (data['left'][i] + data['width'][i] - 10) / 3.0,
+                                r.y0 + max(0, data['top'][i] - 8) / 3.0,
+                                r.x1, r.y0 + (data['top'][i] + data['height'][i] + 10) / 3.0)
+            votos = Counter()
+            for zoom in (8.0, 10.0, 12.0):
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip)
+                img = Image.open(io.BytesIO(pix.tobytes("png"))).convert('L')
+                for kernel in (5, 7, 9, 11, 13, 15):
+                    filtrada = img.filter(ImageFilter.MedianFilter(kernel))
+                    for psm in (6, 7):
+                        txt = pytesseract.image_to_string(filtrada, lang='por', config=f'--psm {psm}').upper()
+                        m = re.search(r'\b([A-Z0-9]{4})-?([A-Z0-9]{4})\b', txt)
+                        if m:
+                            votos[f'{m.group(1)}-{m.group(2)}'] += 1
+            ordem = votos.most_common(2)
+            if not ordem or ordem[0][1] < 3 or (len(ordem) > 1 and ordem[1][1] >= ordem[0][1]):
+                return None
+            return ordem[0][0]
         except Exception:
             return None
 
@@ -27584,6 +27753,18 @@ class SPPdfExtractor:
             # real 2026-11-24, nota nº 00009925/METROFILE): IM por maioria
             # com aviso, trecho legível da discriminação, bairro do tomador.
             discriminacao = self._ssa_campos_5_lido_6(discriminacao, prestador, tomador, avisos)
+        if self.layout == LAYOUT_SALVADOR and 'SSA_MARCA_AGUA_TOMADOR' in (self.raw_text or ''):
+            # Ver `_ocr_recut_entidades_marca_agua_salvador` (achado real
+            # 2026-12-04, nota nº 00069657): campos sem maioria entre as
+            # releituras e discriminação coberta pela marca d'água.
+            from . import salvador_marca_agua as _ssa_ma
+            for m_av in re.finditer(rf'^{re.escape(_ssa_ma.MARCADOR_AVISO)}\s*(.+)$', self.raw_text, re.MULTILINE):
+                if m_av.group(1).strip() not in avisos:
+                    avisos.append(m_av.group(1).strip())
+            if _ssa_ma.MARCADOR_DISCRIMINACAO in self.raw_text:
+                avisos.append(
+                    "Discriminação ilegível sob a marca d'água da nota (as releituras não "
+                    "concordam) - gravado o texto padrão; transcrever da nota")
         if valores.valor_servicos == 0.0:
             avisos.append("Valor dos serviços extraído como zero")
         if self.layout in _LAYOUTS_SAUBARA:
