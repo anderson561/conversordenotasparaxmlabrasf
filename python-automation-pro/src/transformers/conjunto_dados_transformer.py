@@ -61,6 +61,18 @@ class ConjuntoDadosTransformer:
         return f"{valor:.2f}".replace('.', ',')
 
     @staticmethod
+    def _pcc_combinada_em_csll(v) -> bool:
+        """Retenção PIS+COFINS+CSLL COMBINADA ("Contribuições Sociais -
+        Retidas" do DANFSe, sem abertura individual) vai inteira para
+        `ValorCsll` quando a nota não traz PIS/COFINS/CSLL separados - o
+        conjunto 111 do Domínio nunca lê `OutrasRetencoes` e ativa o CRF por
+        `ValorCsll > 0` (convenção de Salvador, já validada na importação).
+        Achado real 2026-12-04: NFS-e nº 6041 (Rio de Janeiro/RJ). Só no
+        Conjunto de Dados; a saída ABRASF continua somando em OutrasRetencoes."""
+        return (v.valor_contribuicoes_sociais_retidas > 0
+                and v.valor_pis == 0 and v.valor_cofins == 0 and v.valor_csll == 0)
+
+    @staticmethod
     def _aliquota(aliquota: float) -> str:
         return Abrasf201Transformer._format_aliquota(aliquota).replace('.', ',')
 
@@ -115,6 +127,7 @@ class ConjuntoDadosTransformer:
 
     def _build_comp_nfse(self, nfse: Nfse) -> ET.Element:
         v = nfse.valores
+        pcc_em_csll = self._pcc_combinada_em_csll(v)
         comp = ET.Element('CompNfse')
         nfse_xml = ET.SubElement(comp, 'Nfse')
         inf = ET.SubElement(nfse_xml, 'InfNfse')
@@ -141,7 +154,8 @@ class ConjuntoDadosTransformer:
         ET.SubElement(valores, 'ValorCofins').text = self._dec(v.valor_cofins)
         ET.SubElement(valores, 'ValorInss').text = self._dec(v.valor_inss)
         ET.SubElement(valores, 'ValorIr').text = self._dec(v.valor_ir)
-        ET.SubElement(valores, 'ValorCsll').text = self._dec(v.valor_csll)
+        ET.SubElement(valores, 'ValorCsll').text = self._dec(
+            v.valor_contribuicoes_sociais_retidas if pcc_em_csll else v.valor_csll)
         ET.SubElement(valores, 'IssRetido').text = "1" if v.iss_retido else "2"
         ET.SubElement(valores, 'ValorIss').text = self._dec(v.valor_iss)
         # Decisão do usuário (2026-11-27): só quando o ISS retido foi de fato
@@ -150,7 +164,8 @@ class ConjuntoDadosTransformer:
         if v.valor_iss_retido > 0:
             ET.SubElement(valores, 'ValorIssRetido').text = self._dec(v.valor_iss_retido)
         ET.SubElement(valores, 'OutrasRetencoes').text = self._dec(
-            Abrasf201Transformer._outras_retencoes_total(nfse))
+            v.outras_retencoes if pcc_em_csll
+            else Abrasf201Transformer._outras_retencoes_total(nfse))
         ET.SubElement(valores, 'BaseCalculo').text = self._dec(v.base_calculo)
         ET.SubElement(valores, 'Aliquota').text = self._aliquota(v.aliquota)
         ET.SubElement(valores, 'ValorLiquidoNfse').text = self._dec(v.valor_liquido_nfse)

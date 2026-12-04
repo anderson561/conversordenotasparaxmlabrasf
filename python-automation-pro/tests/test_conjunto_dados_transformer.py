@@ -361,10 +361,15 @@ def test_nota_com_retencoes():
     assert v.find('ValorLiquidoNfse').text == '7785,00'
 
 
-def test_contribuicoes_sociais_combinadas_somam_em_outras_retencoes_como_no_abrasf():
+def test_contribuicoes_sociais_combinadas_vao_para_valor_csll_no_conjunto():
+    """Desde 2026-12-04 (NFS-e nº 6041): no Conjunto de Dados a PCC combinada,
+    sem PIS/COFINS/CSLL abertos, vai para `ValorCsll` (o conjunto 111 nunca lê
+    `OutrasRetencoes`); a saída ABRASF continua somando em `OutrasRetencoes`."""
     n = _nota(valores=Valores(valor_servicos=1000, base_calculo=1000, aliquota=0.02, valor_iss=20,
                               valor_contribuicoes_sociais_retidas=46.5, valor_liquido_nfse=953.5))
-    assert _texto(_comp(_xml(n)), './/OutrasRetencoes') == '46,50'
+    raiz = _comp(_xml(n))
+    assert _texto(raiz, './/ValorCsll') == '46,50'
+    assert _texto(raiz, './/OutrasRetencoes') == '0,00'
 
 
 def test_sem_intermediario_nao_gera_tag():
