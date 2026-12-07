@@ -39,6 +39,7 @@ from . import fortaleza_nfse_escaneada as _fort_esc
 from . import campinas_novanfse as _campinas_nova
 from . import eldorado_do_sul_nfse as _eldorado
 from . import danfse_rotulos_imagem as _danfse_rot
+from . import danfse_v2_fortaleza as _dfz
 from datetime import datetime
 import logging
 
@@ -5670,6 +5671,13 @@ class SPPdfExtractor:
             m = re.search(r'\d{1,2},\d{2}\s*\|?\s*(\d{3,4})\s+\d{9}', t)
             if m:
                 return m.group(1).zfill(4)
+
+        if self.layout == LAYOUT_NACIONAL_REFORMA and _dfz.eh_danfse_v2_fortaleza(t):
+            # Gerador municipal de Fortaleza: "Código de Tributação\n042201/001"
+            # -> item 4.22 -> "0422" (ver `danfse_v2_fortaleza.item_lc116`).
+            item_fz = _dfz.item_lc116(t)
+            if item_fz:
+                return item_fz
 
         if self.layout == LAYOUT_NACIONAL_REFORMA:
             # DANFSe v2.0: os dois rótulos da v1.0 ("Código de Tributação
@@ -18569,6 +18577,16 @@ class SPPdfExtractor:
                 t, re.IGNORECASE)
             if m_aliq:
                 aliquota = self._parse_valor_tolerante(m_aliq.group(1)) / 100
+            fortaleza_v2 = _dfz.eh_danfse_v2_fortaleza(t)
+            if fortaleza_v2 and not aliquota:
+                # "Alíquota Aplicada\n2,00" (sem "%") — gerador municipal de
+                # Fortaleza. Aceita só se fechar valor x alíquota = ISSQN
+                # Apurado com algum dos valores lidos.
+                aliq_fz = _dfz.aliquota_sem_percentual(t) / 100
+                if aliq_fz and iss and any(
+                        abs(round(v * aliq_fz + 1e-9, 2) - iss) <= 0.005
+                        for v in (valor_operacao, base, liquido) if v):
+                    aliquota = aliq_fz
 
             # Retenções federais: MESMOS rótulos da v1.0 (por isso já vinham
             # certas mesmo com a nota caindo no parser errado — ver
@@ -18643,6 +18661,18 @@ class SPPdfExtractor:
                         "\"Total Deduções / Reduções\" impresso na nota não fecha com "
                         "Valor da Operação - BC ISSQN - mantido ValorDeducoes 0,00; "
                         "confira as deduções desta nota manualmente")
+
+            # Fortaleza escaneada (nota nº 12901): o "6" lido "5" no BC ISSQN
+            # e no VALOR LÍQUIDO (1.958,00) com o VALOR DA OPERAÇÃO certo
+            # (1.968,00). Sem dedução, desconto nem retenção os três são o
+            # mesmo valor impresso — vale o único que fecha BC x alíquota =
+            # ISSQN Apurado (ver `danfse_v2_fortaleza.conciliar_valores`).
+            if fortaleza_v2 and not (deducoes or desc_incond or iss_retido or irrf or inss
+                                     or contrib_sociais):
+                conciliado = _dfz.conciliar_valores(valor_operacao, base, liquido, aliquota, iss)
+                if conciliado:
+                    serv = base = liquido = conciliado[0]
+                    self.__dict__.setdefault('_reforma_avisos', []).extend(conciliado[1])
 
             # NÃO extraídos de propósito:
             # - "PIS/COFINS - Débito Apuração Própria": débito tributário do
@@ -22572,6 +22602,20 @@ class SPPdfExtractor:
                     if texto_celulas and self._detect_layout_page(texto_celulas) == LAYOUT_NACIONAL_REFORMA \
                             and re.search(r'PRESTADOR\s*/\s*FORNECEDOR', texto_celulas, re.IGNORECASE):
                         best_text = texto_celulas
+
+                # DANFSe v2.0 de Fortaleza/CE ("Sistema Próprio do Município")
+                # ESCANEADA - achado real 2026-12-07, MEDISERVICE -> SINDICATO
+                # DOS DELEGADOS, notas nº 12901/19900: a tinta clara dos
+                # dígitos do meio do CNPJ do tomador, o endereço do tomador e
+                # o ano no fim da descrição saem corrompidos na leitura da
+                # página. Releituras por recorte, confirmadas por zooms
+                # distintos (ver `danfse_v2_fortaleza.reler_campos`), viram
+                # linhas sintéticas `DFV2FZ_*` ANEXADAS ao fim.
+                if not best_angle and _dfz.eh_danfse_v2_fortaleza(best_text) \
+                        and self._detect_layout_page(best_text) == LAYOUT_NACIONAL_REFORMA:
+                    relidas = _dfz.reler_campos(page)
+                    if relidas:
+                        best_text = f"{best_text}\n{relidas}"
 
                 return best_text
             finally:
@@ -27627,6 +27671,13 @@ class SPPdfExtractor:
             texto_reconstruido = self._reconstruir_texto_por_coordenadas()
             if texto_reconstruido.strip():
                 self.raw_text = texto_reconstruido
+
+        if self.layout == LAYOUT_NACIONAL_REFORMA and _dfz.eh_danfse_v2_fortaleza(self.raw_text):
+            # DANFSe v2.0 de Fortaleza/CE escaneada (ver `danfse_v2_fortaleza`):
+            # costura as releituras `DFV2FZ_*` e normaliza os separadores
+            # lidos errado antes de qualquer campo.
+            self.raw_text, avisos_dfz = _dfz.aplicar(self.raw_text, _ibge_resolver.UF_PREFIXES)
+            self._reforma_avisos.extend(avisos_dfz)
 
         self._camacari_numero_manuscrito = None
         numero = self._extrair_numero()
