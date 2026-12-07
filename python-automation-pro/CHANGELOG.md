@@ -11,6 +11,12 @@ completo) ficam em arquivos próprios: [CHANGELOG_BRASILIA.md](CHANGELOG_BRASILI
 sessão, de todos os layouts/fixes entregues está em
 [DOCUMENTACAO_CONVERSAO.md](DOCUMENTACAO_CONVERSAO.md).
 
+## [Não lançado]
+
+### Corrigido
+
+- **Fortaleza/CE — NFS-e MUNICIPAL escaneada saía quase toda errada** (`fortaleza_ce`, `doc01600420260616140936.pdf` nº 1622 e `doc01735420260813143133.pdf` nº 6386, MEDISERVICE OPERADORA DE PLANOS DE SAUDE S.A. → SINDICATO DOS DELEGADOS DE CARREIRA DO ESTADO, R$ 2.017,20, ISS 2% = R$ 40,34 não retido): o modelo "PREFEITURA MUNICIPAL DE FORTALEZA / SECRETARIA MUNICIPAL DAS FINANÇAS / NOTA FISCAL DE SERVIÇO ELETRÔNICA - NFS-e" é uma grade de células com bordas e fundo cinza; na leitura de página inteira o Tesseract segmenta pelas bordas e perde CNPJs, grade de valores, data e código de verificação, e o que sobra caía nos extratores do PDF DIGITAL do mesmo modelo. Saía prestador sentinela ou "MED SUCURSAL FORTALEZA, CE GPF/CNPS", tomador sentinela com razão "(=) Valor do ISS R$...", ValorServicos/alíquota 0, item 3115 e, na 6386, código faltando e a data da conversão como emissão. Agora a página é relida SEM as bordas da grade (fundo cinza dos rótulos binarizado, tons de cinza preservados nas células de valor), em 3 zooms, e cada campo é votado entre as leituras com conferências estruturais: chave de acesso de 50 dígitos (cMun, CNPJ do prestador com DV, nº da nota, mês da emissão e os 8 primeiros dígitos do código de verificação), CNPJ pelo DV, ISS = Base × Alíquota, soma das retenções = "(-) Retenções Federais". Campo sem leitura confirmada → sentinela + aviso. Parsing em `src/extractors/fortaleza_nfse_escaneada.py`; o PDF digital do modelo (nº 109) segue pelo caminho de sempre. Teste: `tests/test_fortaleza_nfse_municipal_escaneada_1622_6386.py` (texto OCR real das duas páginas).
+
 ## [1.12.1] - 2026-12-04
 
 ### Corrigido
