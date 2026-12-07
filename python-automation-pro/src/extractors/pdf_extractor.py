@@ -35,6 +35,7 @@ from . import localiza_fatura as _localiza
 from . import danfe_produto_texto as _danfe_txt
 from . import ribeirao_pires_texto as _rp
 from . import natal_nfse as _natal
+from . import fortaleza_nfse_escaneada as _fort_esc
 from . import campinas_novanfse as _campinas_nova
 from . import eldorado_do_sul_nfse as _eldorado
 from . import danfse_rotulos_imagem as _danfse_rot
@@ -3388,6 +3389,44 @@ class SPPdfExtractor:
             tomador=nota.tomador,
             discriminacao=nota.discriminacao,
             servico_codigo=nota.codigo_servico,
+            valores=nota.valores,
+            optante_simples_nacional=nota.optante_simples,
+            regime_especial_tributacao=nota.regime_especial,
+            avisos=avisos,
+        )
+
+    # ------------------------------------------------------------------
+    # LAYOUT_FORTALEZA, variante escaneada (ver fortaleza_nfse_escaneada.py)
+    # ------------------------------------------------------------------
+
+    def _parse_fortaleza_escaneada(self) -> Nfse:
+        """NFS-e municipal de Fortaleza/CE escaneada. Campos votados entre as
+        leituras sem grade por `fortaleza_nfse_escaneada.extrair`; aqui só as
+        guardas gerais do `parse()` (nota cancelada, município fora da tabela
+        IBGE) - mesmo desenho de `_parse_natal`."""
+        texto = self.raw_text
+        nota = _fort_esc.extrair(texto, _ibge_resolver, self._validate_cnpj_cpf)
+        avisos = list(nota.avisos)
+        if re.search(self.NOTA_CANCELADA_PATTERN, texto, re.IGNORECASE | re.MULTILINE):
+            avisos.append(
+                "Documento traz indicação de CANCELAMENTO/desistência do serviço - valores "
+                "extraídos normalmente da nota, mas confira se ela deve mesmo ser escriturada "
+                "antes de importar no sistema contábil")
+        for papel, ent in (('prestador', nota.prestador), ('tomador', nota.tomador)):
+            end = ent.endereco
+            aviso = _ibge_resolver.aviso_fallback_capital(end.municipio, end.uf, end.codigo_municipio, papel)
+            if aviso and aviso not in avisos:
+                avisos.append(aviso)
+        return Nfse(
+            numero=nota.numero,
+            codigo_verificacao=nota.codigo_verificacao,
+            data_emissao=nota.data_emissao,
+            competencia=nota.competencia,
+            prestador=nota.prestador,
+            tomador=nota.tomador,
+            discriminacao=nota.discriminacao,
+            servico_codigo=nota.codigo_servico,
+            codigo_cnae=nota.codigo_cnae,
             valores=nota.valores,
             optante_simples_nacional=nota.optante_simples,
             regime_especial_tributacao=nota.regime_especial,
@@ -21992,6 +22031,28 @@ class SPPdfExtractor:
                     if header_rp.strip():
                         best_text = f"{header_rp}\n{best_text}"
 
+                # Fortaleza/CE, NFS-e MUNICIPAL escaneada (achado real
+                # 2026-12-07, notas nº 1622 e 6386, MEDISERVICE -> SINDICATO
+                # DOS DELEGADOS): a grade de células com bordas e fundo cinza
+                # faz a leitura de página inteira perder CNPJs, valores, data
+                # e código de verificação. A página é relida SEM as bordas da
+                # grade, em 3 zooms (ver `fortaleza_nfse_escaneada`), e o texto
+                # é TROCADO (não prependido) - a leitura nova traz o documento
+                # inteiro, com marcador sintético no início que roteia o
+                # parse para `_parse_fortaleza_escaneada`. Só o modelo
+                # municipal (prefeitura + secretaria + título "NOTA FISCAL DE
+                # SERVIÇO ELETRÔNICA") que já cai em LAYOUT_FORTALEZA; se a
+                # releitura não reconhecer o modelo, fica a leitura de antes.
+                if _fort_esc.eh_template(best_text) \
+                        and self._detect_layout_page(best_text) == LAYOUT_FORTALEZA:
+                    try:
+                        texto_fort = _fort_esc.ler_pagina(page, best_angle)
+                    except Exception as e:  # noqa: BLE001 - mantém a leitura de página inteira
+                        logger.warning("Fortaleza escaneada: releitura sem grade falhou: %s", e)
+                        texto_fort = ''
+                    if texto_fort and self._detect_layout_page(texto_fort) == LAYOUT_FORTALEZA:
+                        best_text = texto_fort
+
                 # Feira de Santana/BA, template foto/NFS-e Nacional (achado
                 # real 2026-10-05, cruz e cruz.pdf): a leitura de página
                 # inteira perde a chave de 50 dígitos, erra dígitos do CNPJ/
@@ -27522,6 +27583,12 @@ class SPPdfExtractor:
             # NFS-e de Natal/RN: parsing completo em `natal_nfse.py`, sem passar
             # pelos `_extrair_*` genéricos - ver `_parse_natal`.
             return self._parse_natal()
+
+        if self.layout == LAYOUT_FORTALEZA and _fort_esc.eh_leitura_sem_grade(self.raw_text):
+            # Fortaleza/CE municipal ESCANEADA (texto da releitura sem grade,
+            # ver `_ocr_page`): parsing completo em `fortaleza_nfse_escaneada.py`.
+            # O PDF digital do mesmo modelo segue pelos `_extrair_*` de sempre.
+            return self._parse_fortaleza_escaneada()
 
         if self.layout == LAYOUT_DACTE_OS:
             # CT-e OS (Modelo 67), estruturalmente distinto de qualquer NFS-e
