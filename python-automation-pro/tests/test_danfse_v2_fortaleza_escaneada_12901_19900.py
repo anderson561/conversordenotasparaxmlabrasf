@@ -76,6 +76,8 @@ def test_nota_12901(monkeypatch):
     # BC e Líquido lidos 1.958,00; 1.968,00 x 2% = 39,36 (ISSQN Apurado).
     assert (v.valor_servicos, v.base_calculo, v.valor_liquido_nfse, v.valor_iss) == (1968.0, 1968.0, 1968.0, 39.36)
     assert any("fecha BC x alíquota" in a for a in nota.avisos)
+    # e-mail do tomador lido "administralivol)adpeb com.br": não vira e-mail.
+    assert nota.tomador.email is None
 
 
 def test_nota_19900(monkeypatch):

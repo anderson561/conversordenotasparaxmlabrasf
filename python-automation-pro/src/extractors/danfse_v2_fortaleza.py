@@ -303,8 +303,14 @@ def aplicar(t: str, prefixos_uf: Optional[Dict[str, str]] = None) -> Tuple[str, 
     t = re.sub(r'(?m)^(Munic\w{2,4}\s*/\s*Sigla\s+UF[ \t]*\n+[ \t]*)([A-ZÀ-Ú][A-ZÀ-Ú .\'-]*?)I([A-Z]{2})[ \t]*$',
                _mun, t)
 
-    # E-mail com o "." do domínio lido como espaço ("bradescoseguros com.br").
-    t = re.sub(r'(?m)^(E-?\s*mail\W*\n+[ \t]*\S+?)[ \t]+(com|net|org)(\.br)?[ \t]*$', r'\1.\2\3', t)
+    # E-mail do PRESTADOR com o "." do domínio lido como espaço
+    # ("dependenciaQbradescoseguros com.br"). Só antes do bloco do tomador:
+    # o e-mail do tomador destas notas sai com a parte local corrompida
+    # ("administralivol)adpeb com.br") e não pode virar um e-mail "válido".
+    m_tom = re.search(r'TOMADOR\s*\W{0,4}\s*ADQUIRENTE', t, re.IGNORECASE)
+    if m_tom:
+        t = re.sub(r'(?m)^(E-?\s*mail\W*\n+[ \t]*\S+?)[ \t]+(com|net|org)(\.br)?[ \t]*$', r'\1.\2\3',
+                   t[:m_tom.start()]) + t[m_tom.start():]
     return t, avisos
 
 
