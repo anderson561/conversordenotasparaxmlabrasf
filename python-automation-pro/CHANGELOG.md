@@ -11,6 +11,12 @@ completo) ficam em arquivos próprios: [CHANGELOG_BRASILIA.md](CHANGELOG_BRASILI
 sessão, de todos os layouts/fixes entregues está em
 [DOCUMENTACAO_CONVERSAO.md](DOCUMENTACAO_CONVERSAO.md).
 
+## [Não lançado]
+
+### Alterado
+
+- **Refatoração interna do roteamento do `parse()` — sem mudança de resultado.** Os desvios "layout (+ marcador) → parser próprio" (DANFE Modelo 55, Campinas portal novo, Natal/RN, Fortaleza/CE escaneada, DACTE OS, Eldorado do Sul/RS) saíram da cadeia de `if` e foram para a tabela de despacho `SPPdfExtractor._ROTAS_PARSE` (layout → rotas `(gate, handler)`, na mesma ordem), percorrida pelo gerador preguiçoso `_rotas_aplicaveis`; layout novo com parser próprio = uma linha na tabela. XML ABRASF e Conjunto de Dados idênticos antes/depois em todo o corpus (fora o horário de conversão). Sem constante de layout nova (74). Teste `tests/test_parse_dispatch_table.py`.
+
 ## [1.12.2] - 2026-12-09
 
 ### Corrigido
