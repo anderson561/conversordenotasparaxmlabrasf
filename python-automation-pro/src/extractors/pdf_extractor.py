@@ -18,7 +18,7 @@ from pdfminer.layout import LTChar
 import re
 import difflib
 import unicodedata
-from typing import Optional, List, Union
+from typing import Callable, Dict, Iterator, Optional, List, Tuple, Union
 from ..models.nfse_models import Nfse, Entidade, Endereco, Valores
 from ..models.nfe_produto_models import NfeProduto, EntidadeNfe, ItemProduto, Transportador, ValoresNfe
 from ..models.cte_os_model import CteOS, EntidadeCte, ModalRodoviario, ImpostoCte
@@ -27590,6 +27590,45 @@ class SPPdfExtractor:
             municipio_incidencia_override=override,
         )
 
+    # Tabela de despacho do parse(): layout -> rotas (gate, handler), na ordem.
+    # Cada rota é `(gate, nome_do_metodo)`; `gate` é None (sempre casa) ou uma
+    # função `gate(extrator) -> bool` avaliada só quando o layout bate. O
+    # handler é um método sem argumentos que devolve a nota inteira
+    # (Nfse/NfeProduto/CteOS) — o parse() retorna o que ele devolver, sem
+    # passar pelos `_extrair_*` genéricos.
+    #
+    # Layout novo com parser próprio: implemente `_parse_<layout>(self)` e
+    # acrescente UMA linha aqui, ex.:
+    #     LAYOUT_X: ((None, '_parse_x'),),
+    #     LAYOUT_Y: ((lambda ext: _mod_y.eh_variante(ext.raw_text), '_parse_y'),),
+    # Layout sem entrada na tabela (ou com gate que não casa) segue o fluxo
+    # comum do parse(). Os gates devem ser puros (sem efeito colateral).
+    _ROTAS_PARSE: Dict[str, Tuple[Tuple[Optional[Callable[['SPPdfExtractor'], bool]], str], ...]] = {
+        # NF-e Modelo 55: retorna `NfeProduto`, não `Nfse`.
+        LAYOUT_DANFE_PRODUTO: ((None, '_parse_danfe_produto'),),
+        # Campinas/SP, portal novo (novanfse) - `campinas_novanfse.py`.
+        LAYOUT_CAMPINAS: ((lambda ext: _campinas_nova.eh_campinas_novanfse(ext.raw_text),
+                           '_parse_campinas_novanfse'),),
+        # Natal/RN - `natal_nfse.py`.
+        LAYOUT_NATAL: ((None, '_parse_natal'),),
+        # Fortaleza/CE municipal ESCANEADA (releitura sem grade, ver
+        # `_ocr_page`); o PDF digital do mesmo modelo segue o fluxo comum.
+        LAYOUT_FORTALEZA: ((lambda ext: _fort_esc.eh_leitura_sem_grade(ext.raw_text),
+                            '_parse_fortaleza_escaneada'),),
+        # CT-e OS (Modelo 67): retorna `CteOS`.
+        LAYOUT_DACTE_OS: ((None, '_parse_dacte_os'),),
+        # Eldorado do Sul/RS - `eldorado_do_sul_nfse.py`.
+        LAYOUT_ELDORADO_DO_SUL: ((None, '_parse_eldorado_do_sul'),),
+    }
+
+    def _rotas_aplicaveis(self) -> Iterator[Callable[[], Optional[Union[Nfse, NfeProduto, CteOS]]]]:
+        """Gera, na ordem da tabela, os handlers de `_ROTAS_PARSE` do layout
+        atual cujo gate casa. Preguiçoso: o parse() consome só o primeiro, e
+        os gates das rotas seguintes não são avaliados."""
+        for gate, nome_handler in self._ROTAS_PARSE.get(self.layout, ()):
+            if gate is None or gate(self):
+                yield getattr(self, nome_handler)
+
     def parse(self) -> Optional[Union[Nfse, NfeProduto, CteOS]]:
         if not self.raw_text: self.extract_raw_text()
 
@@ -27612,38 +27651,11 @@ class SPPdfExtractor:
         self._sem_parar_fonte_valor = ''
         self._sem_parar_divergencia = None
 
-        if self.layout == LAYOUT_DANFE_PRODUTO:
-            # Documento de PRODUTO (NF-e Modelo 55), estruturalmente distinto
-            # de qualquer NFS-e - retorna um `NfeProduto`, não um `Nfse`. Ver
-            # LAYOUT_DANFE_PRODUTO/`_parse_danfe_produto`.
-            return self._parse_danfe_produto()
-
-        if self.layout == LAYOUT_CAMPINAS and _campinas_nova.eh_campinas_novanfse(self.raw_text):
-            # Campinas/SP, portal novo (novanfse): parsing completo em
-            # `campinas_novanfse.py` - ver `_parse_campinas_novanfse`.
-            return self._parse_campinas_novanfse()
-
-        if self.layout == LAYOUT_NATAL:
-            # NFS-e de Natal/RN: parsing completo em `natal_nfse.py`, sem passar
-            # pelos `_extrair_*` genéricos - ver `_parse_natal`.
-            return self._parse_natal()
-
-        if self.layout == LAYOUT_FORTALEZA and _fort_esc.eh_leitura_sem_grade(self.raw_text):
-            # Fortaleza/CE municipal ESCANEADA (texto da releitura sem grade,
-            # ver `_ocr_page`): parsing completo em `fortaleza_nfse_escaneada.py`.
-            # O PDF digital do mesmo modelo segue pelos `_extrair_*` de sempre.
-            return self._parse_fortaleza_escaneada()
-
-        if self.layout == LAYOUT_DACTE_OS:
-            # CT-e OS (Modelo 67), estruturalmente distinto de qualquer NFS-e
-            # OU NF-e de produto - retorna um `CteOS`. Ver
-            # LAYOUT_DACTE_OS/`_parse_dacte_os`.
-            return self._parse_dacte_os()
-
-        if self.layout == LAYOUT_ELDORADO_DO_SUL:
-            # Nota montada inteira pelo módulo próprio (ver
-            # eldorado_do_sul_nfse.py / LAYOUT_ELDORADO_DO_SUL).
-            return self._parse_eldorado_do_sul()
+        # Layouts com parser próprio (ver `_ROTAS_PARSE`): o primeiro handler
+        # cujo gate casa monta a nota inteira e encerra o parse() aqui.
+        handler = next(self._rotas_aplicaveis(), None)
+        if handler is not None:
+            return handler()
 
         if self.layout in (LAYOUT_CAMACARI_SISLOC, LAYOUT_GOIANIA) or (
             self.layout in (LAYOUT_CAMACARI, LAYOUT_CAMACARI_2, LAYOUT_CAMACARI_3)
