@@ -5776,6 +5776,15 @@ class SPPdfExtractor:
             if m:
                 return m.group(1) + m.group(2)
 
+        if self.layout == LAYOUT_FEIRA_NFSE_NACIONAL:
+            # "SERVIÇO PRESTADO\n3101 - Serviços técnicos em edificações, ...
+            # CNAE: 4520001." (achado real 2026-12-10, NFS-e nº 2026000001349):
+            # item 31.01 da LC 116 em 4 dígitos no início da linha da atividade.
+            # Sem o código (foto cortada, "Advocacia, CNAE: ...") segue o default.
+            m_sp = re.search(r'SERVI[ÇC]O\s+PRESTADO\s*\n+\s*(\d{2})(\d{2})\s+-\s+[A-Za-zÀ-ú]', t, re.IGNORECASE)
+            if m_sp and 1 <= int(m_sp.group(1)) <= 40:
+                return m_sp.group(1) + m_sp.group(2)
+
         def relax(p): return "".join([re.escape(c) + r"\s*" for c in p]) if p else p
 
         patterns = [
@@ -11183,7 +11192,18 @@ class SPPdfExtractor:
             # final instável): só entra o valor votado, nunca o da linha.
             partes.append(f"{atividade}, CNAE: {cnae}." if cnae else f"{atividade}.")
         linhas = [re.sub(r"[\s'\"`]+$", '', ln) for ln in marc.get('DESC', [])]
-        if linhas and (marc.get('DESC_CORTADO') or ['0'])[0] == '1':
+        if _feira_nac.scan_sem_corte(marc) and marc.get('DESCSCAN'):
+            # Scan íntegro (achado real 2026-12-10, NFS-e nº 2026000001349):
+            # o recorte antigo mistura o carimbo CC/CF/RATEIO ao lado do texto
+            # ("=> E", "ee reeee...") e perde linhas; o recorte por coluna,
+            # votado entre zooms, é a fonte da descrição.
+            linhas = list(marc['DESCSCAN'])
+            for div in marc.get('DESCSCAN_DIVERGENTE', []):
+                lida, _, alternativas = div.partition('|')
+                self._feira_nac_aviso(
+                    f"Discriminação: o trecho \"{lida}\" teve leituras divergentes no scan "
+                    f"({alternativas}) - mantida a leitura majoritária; confira no original")
+        elif linhas and (marc.get('DESC_CORTADO') or ['0'])[0] == '1':
             linhas = _feira_nac.descricao_sem_inicio_cortado(linhas)
             self._feira_nac_aviso(
                 "Foto cortada nas bordas esquerda/direita: o 1º trecho de cada linha da "
@@ -11195,9 +11215,72 @@ class SPPdfExtractor:
             return "Serviços prestados conforme nota fiscal."
         return re.sub(r'\s+', ' ', ' '.join(partes)).strip()
 
+    def _feira_nac_incentivador_cultural(self) -> bool:
+        """Linha de rótulos com "Incentivador Cultural" e "Simples Nacional";
+        os 2 últimos Sim/Não das linhas seguintes, na ordem dos rótulos. Sem
+        leitura -> False (o "Não" padrão de sempre)."""
+        linhas = self.raw_text.split('\n')
+        for i, linha in enumerate(linhas):
+            m_inc = re.search(r'Incen\w*ivador\s+Cultural', linha, re.IGNORECASE)
+            m_sn = re.search(r'Simples\s+Nacional', linha, re.IGNORECASE)
+            if not (m_inc and m_sn):
+                continue
+            for prox in linhas[i + 1:i + 5]:
+                resp = re.findall(r'\b(Sim|N[ãa]o)\b', prox, re.IGNORECASE)
+                if len(resp) >= 2:
+                    par = resp[-2:]
+                    valor = par[0] if m_inc.start() < m_sn.start() else par[1]
+                    return valor.lower() == 'sim'
+            return False
+        return False
+
+    def _feira_nac_valores_grade(self, marc: dict) -> Optional[Valores]:
+        """Scan íntegro (achado real 2026-12-10, NFS-e nº 2026000001349, GM
+        PEÇAS E SERVIÇOS -> SINAL CONSTRUTORA): grades TRIBUTOS FEDERAIS /
+        VALORES votadas entre a página inteira e os recortes por zoom e
+        conferidas por Serviços - retenções = Líquido e B.C. × Alíquota = ISS
+        (ver `feira_nfse_nacional.resolver_valores_grade`). None -> caminho
+        antigo da foto."""
+        fontes = [('pagina', _feira_nac.linhas_de_grade(self.raw_text))]
+        por_zoom: Dict[str, Dict[str, str]] = {}
+        for chave in ('FED', 'VAL', 'IBS'):
+            for bruto in marc.get(f'GRADE_{chave}', []):
+                zoom, _, linha = bruto.partition('|')
+                por_zoom.setdefault(f'zoom {zoom}', {})[chave] = linha
+        fontes.extend(por_zoom.items())
+        lido, avisos = _feira_nac.resolver_valores_grade(fontes, marc.get('DESCSCAN', []))
+        if not lido:
+            return None
+        for aviso in avisos:
+            self._feira_nac_aviso(aviso)
+        pcc = lido['pcc']
+        return Valores(
+            valor_servicos=lido['servicos'],
+            valor_deducoes=lido['deducoes'],
+            valor_inss=lido['inss'],
+            valor_ir=lido['ir'],
+            # "PIS/COFINS/CSLL Retido" é uma célula só (retenção COMBINADA, sem
+            # abertura): mesmo campo das "Contribuições Sociais - Retidas" do
+            # DANFSe. PIS/COFINS "Próprio" NÃO são retenções e não entram.
+            valor_contribuicoes_sociais_retidas=pcc,
+            outras_retencoes=lido['outras'],
+            base_calculo=lido['bc'],
+            aliquota=lido['aliquota'],
+            valor_iss=lido['iss'],
+            iss_retido=lido['iss_retido'],
+            valor_iss_retido=lido['iss'] if lido['iss_retido'] else 0.0,
+            valor_liquido_nfse=lido['liquido'],
+            desconto_condicionado=lido['desc_cond'],
+            desconto_incondicionado=lido['desc_incond'],
+        )
+
     def _extrair_valores_feira_nacional(self) -> Valores:
         t = self.raw_text
         marc = _feira_nac.ler_marcadores(t)
+        if _feira_nac.scan_sem_corte(marc):
+            valores = self._feira_nac_valores_grade(marc)
+            if valores is not None:
+                return valores
 
         def _lido(chave: str) -> Optional[float]:
             v = (marc.get(chave) or [None])[0]
@@ -11253,7 +11336,7 @@ class SPPdfExtractor:
             sufixo = (marc.get(f'CNPJ_{sufixo_k}_SUFIXO') or [''])[0]
             if sufixo:
                 cnpj, origem = _feira_nac.resolver_cnpj_por_sufixo(sufixo, razao_ocr)
-                if cnpj:
+                if cnpj and len(re.sub(r'\D', '', sufixo)) < 14:
                     self._feira_nac_aviso(
                         f"CNPJ do {papel}: dígitos iniciais fora do enquadramento da foto - "
                         f"completado por checksum ({'contraparte confirmada pelo usuário' if origem == 'contraparte_confirmada' else 'única completação válida'}); confira")
@@ -27918,7 +28001,13 @@ class SPPdfExtractor:
                 optante_simples = True
 
         incentivador = False
-        if re.search(r'Incentivador\s+Cultural\s*[:\s\n]*Sim', self.raw_text, re.IGNORECASE):
+        if self.layout == LAYOUT_FEIRA_NFSE_NACIONAL:
+            # Grade "Incentivador Cultural  Simples Nacional" / "<fantasia> Não Não":
+            # o regex genérico abaixo casava o "Sim" de "Simples Nacional" logo
+            # após o rótulo (achado real 2026-12-10, NFS-e nº 2026000001349,
+            # impresso "Não"). Valor pela ORDEM dos rótulos na linha.
+            incentivador = self._feira_nac_incentivador_cultural()
+        elif re.search(r'Incentivador\s+Cultural\s*[:\s\n]*Sim', self.raw_text, re.IGNORECASE):
             incentivador = True
 
         # Avisos de baixa confiança: sinaliza quando um campo caiu em valor de
