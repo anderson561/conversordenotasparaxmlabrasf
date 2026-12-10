@@ -25,6 +25,7 @@ from ..models.cte_os_model import CteOS, EntidadeCte, ModalRodoviario, ImpostoCt
 from ..utils.ibge_resolver import IBGEResolver, _normaliza_nome
 from . import feira_nfse_nacional as _feira_nac
 from . import sp_identificador as _sp_ident
+from . import sp_discriminacao_datilografada as _sp_dat
 from . import saubara_nfse as _saubara
 from . import dacte_os_texto as _dacte
 from . import nota_locacao as _nota_loc
@@ -1151,7 +1152,17 @@ class SPPdfExtractor:
         # segue servindo o template antigo (LAYOUT_FEIRA) sem alteração.
         if _feira_nac.eh_template(t):
             return LAYOUT_FEIRA_NFSE_NACIONAL
+        # São Paulo/SP ESCANEADA com tomador de Feira de Santana/BA: mesmo
+        # sequestro pelo nome da cidade da CONTRAPARTE já corrigido para
+        # Ribeirão Preto acima (achado real 2026-12-10, nota nº 00001122,
+        # ACTUAL VENTURES -> UNIAO PARTICIPACOES LTDA: saía em LAYOUT_FEIRA
+        # com valores zerados e endereços sem bairro). Gate estreito: título
+        # completo da Prefeitura de São Paulo E página vinda de OCR - o SP
+        # digital e as demais notas seguem a ordem de detecção de antes.
         if re.search(r'FEIRA DE SANTANA', t, re.IGNORECASE):
+            if getattr(self, 'from_ocr', False) and re.search(
+                    r'PREFEITURA\s+DO\s+MUNIC[IÍ]PIO\s+DE\s+S[AÃ]O\s+PAULO', t, re.IGNORECASE):
+                return LAYOUT_SAO_PAULO_2
             return LAYOUT_FEIRA
         # BIO CONTROL DESINSETIZADORA (Lauro de Freitas/BA): detecção pelo CNPJ/
         # razão social do emitente ESPECÍFICO, não pela marca genérica do
@@ -1707,7 +1718,17 @@ class SPPdfExtractor:
         # segue servindo o template antigo (LAYOUT_FEIRA) sem alteração.
         if _feira_nac.eh_template(t):
             return LAYOUT_FEIRA_NFSE_NACIONAL
+        # São Paulo/SP ESCANEADA com tomador de Feira de Santana/BA: mesmo
+        # sequestro pelo nome da cidade da CONTRAPARTE já corrigido para
+        # Ribeirão Preto acima (achado real 2026-12-10, nota nº 00001122,
+        # ACTUAL VENTURES -> UNIAO PARTICIPACOES LTDA: saía em LAYOUT_FEIRA
+        # com valores zerados e endereços sem bairro). Gate estreito: título
+        # completo da Prefeitura de São Paulo E página vinda de OCR - o SP
+        # digital e as demais notas seguem a ordem de detecção de antes.
         if re.search(r'FEIRA DE SANTANA', t, re.IGNORECASE):
+            if getattr(self, 'from_ocr', False) and re.search(
+                    r'PREFEITURA\s+DO\s+MUNIC[IÍ]PIO\s+DE\s+S[AÃ]O\s+PAULO', t, re.IGNORECASE):
+                return LAYOUT_SAO_PAULO_2
             return LAYOUT_FEIRA
         # BIO CONTROL DESINSETIZADORA (Lauro de Freitas/BA): detecção pelo CNPJ/
         # razão social do emitente ESPECÍFICO, não pela marca genérica do
@@ -4774,6 +4795,11 @@ class SPPdfExtractor:
                     return disc
 
         if self.layout == LAYOUT_SAO_PAULO_2:
+            # Discriminação datilografada com anotação manuscrita por cima:
+            # só as linhas datilografadas votadas (`sp_discriminacao_datilografada`).
+            disc_dat = _sp_dat.discriminacao_das_marcas(t)
+            if disc_dat:
+                return disc_dat
             # Bloco entre "DISCRIMINAÇÃO DE SERVIÇOS" e "ALÍQUOTAS DOS TRIBUTOS"
             # (ou "VALOR TOTAL DO SERVIÇO"), no OCR de 2 colunas ruidoso. A
             # descrição real ("IMC - PLANO ZAP+ (ZAP+VIVA+OLX)") vem misturada
@@ -19415,6 +19441,12 @@ class SPPdfExtractor:
                     base = val_serv - deducoes
                 else:
                     deducoes, base, aliquota, iss = 0.0, val_serv, 0.0, 0.0
+                    # Linha da grade com pontuação espúria do OCR e total com
+                    # apóstrofo/":" (achado real 2026-12-10, nota nº 00001122)
+                    # - ver `_sp2_grade_e_total_tolerantes`.
+                    tolerante = self._sp2_grade_e_total_tolerantes(t, val_serv)
+                    if tolerante is not None:
+                        val_serv, deducoes, base, aliquota, iss = tolerante
 
             # Retenções federais (IRRF/CSLL/COFINS/PIS-PASEP): mesma
             # degradação/recut acima. Sem rótulo/grade própria antes desta
@@ -19424,7 +19456,7 @@ class SPPdfExtractor:
                 r'IRRF\s*\(R\$\)\s+CSLL\s*\(R\$\)\s+COFINS\s*\(R\$\)\s+PIS/PASEP\s*\(R\$\)\s*\n\s*'
                 + NUM + r'\s+' + NUM + r'\s+' + NUM + r'\s+' + NUM,
                 t, re.IGNORECASE)
-            inss = 0.0
+            inss = contrib_sociais = 0.0
             ret_previdenciaria = self._sp2_retencoes_modelo_previdenciaria(t)
             if ret_previdenciaria is not None:
                 # Modelo novo da grade (INSS | IRRF | COFINS | PIS | IPI +
@@ -19433,6 +19465,10 @@ class SPPdfExtractor:
                 # sintética do recorte antigo rotula INSS como IRRF.
                 inss, ir, cofins, pis, csll = ret_previdenciaria
                 liquido = round(val_serv - inss - ir - csll - cofins - pis, 2)
+                pcc_combinada = self._sp2_pcc_combinada(t, val_serv, inss, ir, csll)
+                if pcc_combinada is not None:
+                    inss, ir, contrib_sociais, liquido = pcc_combinada
+                    csll = cofins = pis = 0.0
                 # Conferência com o "(=) Valor líquido: R$ ..." que o
                 # prestador costuma repetir na discriminação: divergência
                 # vira aviso (nunca troca o valor da grade).
@@ -19467,6 +19503,7 @@ class SPPdfExtractor:
                 valor_cofins=cofins,
                 valor_pis=pis,
                 valor_inss=inss,
+                valor_contribuicoes_sociais_retidas=contrib_sociais,
                 base_calculo=base,
                 aliquota=aliquota,
                 valor_iss=iss,
@@ -22166,8 +22203,26 @@ class SPPdfExtractor:
                     # Discriminação em fonte fina (Courier claro) que a
                     # leitura de página inteira descarta quase toda — ver
                     # `_ocr_recut_discriminacao_sao_paulo`.
+                    try:
+                        faixa_disc = self._sp_faixa_discriminacao(page, best_angle)
+                    except Exception:
+                        faixa_disc = None
                     best_text = self._sp_substituir_discriminacao_pobre(
-                        best_text, self._ocr_recut_discriminacao_sao_paulo(page, best_angle))
+                        best_text, self._ocr_recut_discriminacao_sao_paulo(
+                            page, best_angle, faixa_disc) if faixa_disc else "")
+
+                    # Anotação MANUSCRITA sobre a discriminação datilografada
+                    # (achado real 2026-12-10, nota nº 00001122): só o texto
+                    # datilografado, por votação entre leituras - ver
+                    # `sp_discriminacao_datilografada`. Sem indício de letra
+                    # de mão, não emite nada (nota fica como antes).
+                    if faixa_disc:
+                        try:
+                            marcas_disc = _sp_dat.ler_faixa(page, best_angle, *faixa_disc)
+                        except Exception:
+                            marcas_disc = ""
+                        if marcas_disc:
+                            best_text = f"{marcas_disc}{best_text}"
 
                 # Ribeirão Preto/SP (PDF digital): a caixa "Número / Data de
                 # emissão / Código de verificação" só recupera o rótulo
@@ -26688,7 +26743,34 @@ class SPPdfExtractor:
             return ""
 
     @classmethod
-    def _ocr_recut_discriminacao_sao_paulo(cls, page, angle: int = 0) -> str:
+    def _sp_faixa_discriminacao(cls, page, angle: int = 0):
+        """Faixa vertical do corpo do quadro "DISCRIMINAÇÃO DE SERVIÇOS" da
+        NFS-e de São Paulo escaneada, em coordenadas do zoom 3x: do título do
+        quadro até a linha "VALOR TOTAL DO SERVIÇO" (medida na própria
+        página). `(y0, y1)` ou `None` sem as duas âncoras."""
+        zoom_locate = 3.0
+        if _render_excede_limite_pil(page, zoom_locate):
+            return None
+        _img, data = cls._sp_localizar_palavras(page, angle, zoom_locate)
+        textos = data['text']
+        i_tit = next((i for i, tx in enumerate(textos)
+                      if re.search(r'DISCRIMINA', tx or '', re.IGNORECASE)), None)
+        if i_tit is None:
+            return None
+        y_tit, h_tit = data['top'][i_tit], data['height'][i_tit]
+        i_tot = next((i for i, tx in enumerate(textos)
+                      if re.fullmatch(r'TOTAL', (tx or '').strip(), re.IGNORECASE)
+                      and data['top'][i] > y_tit + h_tit * 2
+                      and any(re.search(r'SERVI', textos[k] or '', re.IGNORECASE)
+                              for k in range(i + 1, min(i + 4, len(textos))))), None)
+        if i_tot is None:
+            return None
+        y0 = y_tit + h_tit * 1.05
+        y1 = data['top'][i_tot] - h_tit * 0.3
+        return (y0, y1) if y1 > y0 else None
+
+    @classmethod
+    def _ocr_recut_discriminacao_sao_paulo(cls, page, angle: int = 0, faixa=None) -> str:
         """Releitura do corpo da caixa "DISCRIMINAÇÃO DE SERVIÇOS" da NFS-e de
         São Paulo escaneada, entre o título da caixa e a linha "VALOR TOTAL DO
         SERVIÇO" (faixa medida na própria página), em zoom 4x/PSM 6.
@@ -26698,7 +26780,7 @@ class SPPdfExtractor:
         recupera "serviços prestados." e descarta as linhas "(=) Valor
         liquido: R$ 38.784,45 / PIS: R$ 268,62 / Cofins: ... / CSLL: ... /
         IRRF: ..." — o recorte devolve todas. Devolve "" quando não localiza
-        as duas âncoras."""
+        as duas âncoras (`faixa`: a de `_sp_faixa_discriminacao`, já medida)."""
         try:
             import pymupdf
             import pytesseract
@@ -26706,23 +26788,10 @@ class SPPdfExtractor:
             import io
 
             zoom_locate = 3.0
-            if _render_excede_limite_pil(page, zoom_locate):
+            if faixa is None:
+                faixa = cls._sp_faixa_discriminacao(page, angle)
+            if faixa is None:
                 return ""
-            _img, data = cls._sp_localizar_palavras(page, angle, zoom_locate)
-            textos = data['text']
-            i_tit = next((i for i, tx in enumerate(textos)
-                          if re.search(r'DISCRIMINA', tx or '', re.IGNORECASE)), None)
-            if i_tit is None:
-                return ""
-            y_tit, h_tit = data['top'][i_tit], data['height'][i_tit]
-            i_tot = next((i for i, tx in enumerate(textos)
-                          if re.fullmatch(r'TOTAL', (tx or '').strip(), re.IGNORECASE)
-                          and data['top'][i] > y_tit + h_tit * 2
-                          and any(re.search(r'SERVI', textos[k] or '', re.IGNORECASE)
-                                  for k in range(i + 1, min(i + 4, len(textos))))), None)
-            if i_tot is None:
-                return ""
-            y_tot = data['top'][i_tot]
 
             zoom = 4.0
             escala = zoom / zoom_locate
@@ -26733,8 +26802,8 @@ class SPPdfExtractor:
             if angle:
                 img = img.rotate(-angle, expand=True)
             w = img.size[0]
-            y0 = int((y_tit + h_tit * 1.05) * escala)
-            y1 = int((y_tot - h_tit * 0.3) * escala)
+            y0 = int(faixa[0] * escala)
+            y1 = int(faixa[1] * escala)
             if y1 <= y0:
                 return ""
             return pytesseract.image_to_string(
@@ -26806,6 +26875,123 @@ class SPPdfExtractor:
             return ""
         except Exception:
             return ""
+
+    def _sp2_grade_e_total_tolerantes(self, t: str, val_serv: float):
+        """Releitura TOLERANTE da grade Deduções/Base/Alíquota/ISS e do
+        "VALOR TOTAL DO SERVIÇO" da NFS-e de São Paulo escaneada, só quando a
+        leitura estrita não casou.
+
+        Achado real 2026-12-10 (nota nº 00001122): o OCR leu a grade como
+        "| 0,00, 17.376,67, 5, 00%, o 868,83. 0,00" (vírgula/ponto colados
+        aos valores, "o" de borda, "5, 00%") e o total como "VALOR TOTAL DO
+        SERVIÇO ='R$17:376,67" (apóstrofo antes do R$, ":" no milhar). Os
+        valores da grade passam pela mesma validação estrutural do SP digital
+        (`_sp_grade_ler_tokens`: Alíquota é o único "%", ISS = Base x
+        Alíquota); o total só é aceito quando é IGUAL à Base menos as
+        Deduções lidas na grade (duas células independentes). Devolve
+        `(servicos, deducoes, base, aliquota, iss)` ou `None`."""
+        m_lin = re.search(
+            r'Valor\s+Total\s+das\s+Dedu[çc][õo]es[^\n]*Base\s+de\s+C[áa]lculo[^\n]*'
+            r'Al[íi]quota[^\n]*\n([^\n]*)', t, re.IGNORECASE)
+        if not m_lin:
+            return None
+        linha = re.sub(r'(\d),\s+(\d{2})\s*%', r'\1,\2%', m_lin.group(1))
+        leitura = self._sp_grade_ler_tokens(
+            re.findall(r'(?<![\d.,])(\d{1,3}(?:\.\d{3})*,\d{2})(?!\d)(\s*%)?', linha))
+        if leitura is None:
+            return None
+        deducoes, base, aliquota, iss = leitura
+        if not val_serv:
+            m_tot = re.search(
+                r'VALOR\s+TOTAL\s+DO\s+SERVI[ÇC]O\s*=?\s*[\'‘’"“`]?\s*R\$?\s*'
+                r'(\d{1,3}(?:[.:]\d{3})*,\d{2})(?!\d)', t, re.IGNORECASE)
+            if not m_tot:
+                return None
+            val_serv = self._parse_valor(m_tot.group(1).replace(':', '.'))
+        if abs((val_serv - deducoes) - base) > 0.005:
+            return None
+        return val_serv, deducoes, base, aliquota, iss
+
+    _SP2_PCC_COMBINADA = re.compile(r'\b3\s*-\s*PIS\s*/\s*COFINS\s*/\s*CSLL\s+Retid', re.IGNORECASE)
+    _SP2_PIS_COFINS_TOTAIS = re.compile(
+        r'campos\s+de\s+PIS\s+e\s+COFINS\s+s[ãa]o\s+referentes\s+aos\s+valores\s+totais', re.IGNORECASE)
+
+    def _sp2_ecos_discriminacao(self, t: str) -> Dict[str, Optional[float]]:
+        """Valores que o prestador repete na discriminação ("VALOR BRUTO - R$",
+        "IRRF (x%) - R$", "CSRF (x%) - R$", "VALOR LÍQUIDO - R$"). Lê das
+        linhas datilografadas votadas (`SP2DISC_DATILO`) quando existem, senão
+        do texto da página. Valor ausente = `None`."""
+        fonte = '\n'.join(re.findall(rf'^{_sp_dat.MARCA_LINHA}: (.+)$', t, re.MULTILINE)) or t
+        NUM = r'(\d{1,3}(?:\.\d{3})*,\d{2})(?!\d)'
+        padroes = {
+            'bruto': r'VALOR\s+BRUTO\s*-\s*R\$\s*' + NUM,
+            'irrf': r'IRRF\s*\([^)\n]*\)\s*-\s*R\$\s*' + NUM,
+            'pcc': r'CSRF\s*\([^)\n]*\)\s*-\s*R\$\s*' + NUM,
+            'liquido': r'VALOR\s+L[IÍ]QUIDO\s*-\s*R\$\s*' + NUM,
+        }
+        ecos = {}
+        for chave, rx in padroes.items():
+            m = re.search(rx, fonte, re.IGNORECASE)
+            ecos[chave] = self._parse_valor(m.group(1)) if m else None
+        return ecos
+
+    def _sp2_pcc_combinada(self, t: str, val_serv: float, inss: float, ir: float, contrib: float):
+        """Modelo da grade com PIS/COFINS/CSLL retidos JUNTOS ("Descrição
+        Contribuições Sociais - Retidas: 3 - PIS/COFINS/CSLL Retidos") e
+        "Informações preenchidas nos campos de PIS e COFINS são referentes aos
+        valores totais sobre a operação" em OUTRAS INFORMAÇÕES.
+
+        Achado real 2026-12-10 (nota nº 00001122, ACTUAL VENTURES): o valor
+        da linha "Contribuições Sociais - Retidas" (808,00) é a retenção
+        COMBINADA (4,65%) e as caixas PIS/PASEP (112,94) e COFINS (521,30)
+        são os tributos TOTAIS da operação, não retenções - somá-las
+        duplicaria a retenção. Vai para `valor_contribuicoes_sociais_retidas`
+        (ABRASF: OutrasRetencoes; Conjunto: ValorCsll), PIS/COFINS/CSLL zerados.
+
+        INSS/IRRF lidos na grade são conferidos com a discriminação ("VALOR
+        BRUTO / IRRF / CSRF / VALOR LÍQUIDO"): fecha com o lido -> mantém;
+        a discriminação fecha sozinha (bruto = serviço, CSRF = combinada,
+        bruto − IRRF − CSRF = líquido, sem INSS) mas o lido diverge -> o
+        valor divergente vira sentinela 0,00 + aviso e o líquido é o impresso
+        (nunca o IRRF da discriminação no lugar do da grade). Devolve
+        `(inss, ir, contrib, liquido)` ou `None` fora deste modelo."""
+        if not (self._SP2_PCC_COMBINADA.search(t) and self._SP2_PIS_COFINS_TOTAIS.search(t)) \
+                or contrib <= 0:
+            return None
+        liquido = round(val_serv - inss - ir - contrib, 2)
+        ecos = self._sp2_ecos_discriminacao(t)
+        if ecos['liquido'] is None or abs(liquido - ecos['liquido']) <= 0.011:
+            return inss, ir, contrib, liquido
+        disc_fecha = (
+            None not in (ecos['bruto'], ecos['irrf'], ecos['pcc'])
+            and abs(ecos['bruto'] - val_serv) <= 0.005
+            and abs(ecos['pcc'] - contrib) <= 0.005
+            and abs(ecos['bruto'] - ecos['irrf'] - ecos['pcc'] - ecos['liquido']) <= 0.011)
+        if not disc_fecha:
+            aviso = (
+                f"Valor líquido calculado pela grade de retenções (R$ {self._brl(liquido)}) "
+                f"diverge do impresso na discriminação (R$ {self._brl(ecos['liquido'])}) - "
+                "conferir as retenções federais na nota")
+            if aviso not in self._sp_avisos:
+                self._sp_avisos.append(aviso)
+            return inss, ir, contrib, liquido
+        partes = []
+        if abs(inss) > 0.005:
+            partes.append(f"INSS lido R$ {self._brl(inss)} na grade, mas a discriminação não "
+                          "retém INSS")
+            inss = 0.0
+        if abs(ir - ecos['irrf']) > 0.005:
+            partes.append(f"IRRF lido R$ {self._brl(ir)} na grade e R$ "
+                          f"{self._brl(ecos['irrf'])} na discriminação")
+            ir = 0.0
+        aviso = (
+            "Retenções federais divergentes entre a grade e a discriminação (" + "; ".join(partes) +
+            f") - gravado(s) como 0,00; o líquido impresso na discriminação (R$ "
+            f"{self._brl(ecos['liquido'])} = bruto − IRRF − CSRF) foi mantido; conferir na nota "
+            "antes de importar")
+        if aviso not in self._sp_avisos:
+            self._sp_avisos.append(aviso)
+        return inss, ir, contrib, ecos['liquido']
 
     def _sp2_retencoes_modelo_previdenciaria(self, t: str):
         """Retenções federais do MODELO NOVO da grade da NFS-e de São Paulo
@@ -28268,6 +28454,13 @@ class SPPdfExtractor:
             avisos.extend(self._feira_nac_avisos)
         if self.layout == LAYOUT_SAO_PAULO_2:
             avisos.extend(a for a in self._sp_avisos if a not in avisos)
+            if _sp_dat.discriminacao_das_marcas(self.raw_text):
+                n_inc = _sp_dat.incertas_das_marcas(self.raw_text)
+                avisos.append(
+                    "Discriminação com anotação manuscrita sobre o quadro - mantido só o texto "
+                    "datilografado (lido por votação entre zooms)"
+                    + (f"; {n_inc} linha(s) datilografada(s) sem leitura confirmada omitida(s) - "
+                       "conferir na nota" if n_inc else ""))
             # Ver `_ocr_header_box_sao_paulo`: leituras 'por' × 'eng' do
             # Código de Verificação divergem só em B/8.
             m_alt = re.search(r'SP_COD_VERIF_ALTERNATIVO:\s*(\S+)', self.raw_text)
