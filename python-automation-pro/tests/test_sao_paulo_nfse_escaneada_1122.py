@@ -14,7 +14,8 @@ valores TOTAIS da operação. A discriminação datilografada repete "VALOR BRUT
 - R$ 17.376,67 / IRRF (1,5%) - R$ 260,65 / CSRF (4,65%) - R$ 808,00 / VALOR
 LÍQUIDO - R$ 16.308,02" - o líquido só fecha com o IRRF da discriminação
 (260,65), não com o da grade (260,25, conferido no recorte da caixa a 600
-dpi): IRRF vira sentinela 0,00 + aviso. Há anotação a caneta no meio do
+dpi): por decisão do usuário vale o IRRF da discriminação (260,65, o único
+que fecha o líquido impresso), com aviso citando a caixa. Há anotação a caneta no meio do
 quadro ("Mandei pra ... valor líquido R$ ..." e "Em mesa distribuída"), que
 não faz parte da nota.
 
@@ -118,11 +119,13 @@ def test_nota_1122_valores(monkeypatch):
     # PCC combinada (808,00) só no campo combinado; PIS/COFINS do quadro são totais.
     assert v.valor_contribuicoes_sociais_retidas == 808.0
     assert (v.valor_pis, v.valor_cofins, v.valor_csll, v.outras_retencoes) == (0.0,) * 4
-    # IRRF: grade 260,25 x discriminação 260,65 -> sentinela; INSS 0,00.
-    assert (v.valor_ir, v.valor_inss) == (0.0, 0.0)
+    # IRRF: caixa 260,25 x discriminação 260,65 -> vale 260,65 (único que
+    # fecha o líquido impresso; decisão do usuário), com aviso; INSS 0,00.
+    assert (v.valor_ir, v.valor_inss) == (260.65, 0.0)
     assert v.valor_liquido_nfse == 16308.02
-    assert any("IRRF lido R$ 260,25 na grade e R$ 260,65 na discriminação" in a
-               and "gravado(s) como 0,00" in a and "16.308,02" in a for a in nfse.avisos)
+    assert any("a caixa IRRF da grade imprime R$ 260,25" in a
+               and "usado o IRRF da discriminação, R$ 260,65" in a and "16.308,02" in a
+               for a in nfse.avisos)
     assert "Valor dos serviços extraído como zero" not in nfse.avisos
 
 
@@ -143,7 +146,8 @@ def test_nota_1122_xml_abrasf(monkeypatch):
     assert campos['ValorIss'] == "868.83"
     assert campos['IssRetido'] == "2"
     assert (campos['ValorPis'], campos['ValorCofins'], campos['ValorCsll'],
-            campos['ValorIr'], campos['ValorInss']) == ("0.00",) * 5
+            campos['ValorInss']) == ("0.00",) * 4
+    assert campos['ValorIr'] == "260.65"
     assert campos['OutrasRetencoes'] == "808.00"
     assert next(root.iter('ItemListaServico')).text == "03654"
     assert next(root.iter('Discriminacao')).text == DISCRIMINACAO_ESPERADA
@@ -156,8 +160,8 @@ def test_nota_1122_xml_conjunto(monkeypatch):
     campos = {c.tag: c.text for c in val}
     assert campos['ValorServicos'] == "17376,67"
     assert campos['ValorCsll'] == "808,00"
-    assert (campos['ValorPis'], campos['ValorCofins'], campos['ValorIr'],
-            campos['OutrasRetencoes']) == ("0,00",) * 4
+    assert (campos['ValorPis'], campos['ValorCofins'], campos['OutrasRetencoes']) == ("0,00",) * 3
+    assert campos['ValorIr'] == "260,65"
     assert campos['IssRetido'] == "2"
     assert campos['ValorIss'] == "868,83"
     assert campos['ValorLiquidoNfse'] == "16308,02"

@@ -26952,9 +26952,11 @@ class SPPdfExtractor:
         INSS/IRRF lidos na grade são conferidos com a discriminação ("VALOR
         BRUTO / IRRF / CSRF / VALOR LÍQUIDO"): fecha com o lido -> mantém;
         a discriminação fecha sozinha (bruto = serviço, CSRF = combinada,
-        bruto − IRRF − CSRF = líquido, sem INSS) mas o lido diverge -> o
-        valor divergente vira sentinela 0,00 + aviso e o líquido é o impresso
-        (nunca o IRRF da discriminação no lugar do da grade). Exige o eco
+        bruto − IRRF − CSRF = líquido, sem INSS) mas o lido diverge -> vale o
+        IRRF da discriminação (o único que fecha o líquido impresso; decisão
+        do usuário 2026-12-10, NF 00001122: caixa 260,25 x discriminação
+        260,65), INSS 0,00, líquido impresso, sempre com aviso citando o valor
+        da caixa. Exige o eco
         "CSRF (...) - R$ <combinada>" e "VALOR LÍQUIDO" na discriminação:
         sem ele (ex.: APROAR nº 00000229, que lista PIS/Cofins/CSLL/IRRF
         separados) a nota segue o caminho antigo. Devolve
@@ -26987,17 +26989,16 @@ class SPPdfExtractor:
         partes = []
         if abs(inss) > 0.005:
             partes.append(f"INSS lido R$ {self._brl(inss)} na grade, mas a discriminação não "
-                          "retém INSS")
+                          "retém INSS - gravado 0,00")
             inss = 0.0
         if abs(ir - ecos['irrf']) > 0.005:
-            partes.append(f"IRRF lido R$ {self._brl(ir)} na grade e R$ "
-                          f"{self._brl(ecos['irrf'])} na discriminação")
-            ir = 0.0
+            partes.append(f"a caixa IRRF da grade imprime R$ {self._brl(ir)}; usado o IRRF da "
+                          f"discriminação, R$ {self._brl(ecos['irrf'])}, o único que fecha o líquido")
+            ir = ecos['irrf']
         aviso = (
             "Retenções federais divergentes entre a grade e a discriminação (" + "; ".join(partes) +
-            f") - gravado(s) como 0,00; o líquido impresso na discriminação (R$ "
-            f"{self._brl(ecos['liquido'])} = bruto − IRRF − CSRF) foi mantido; conferir na nota "
-            "antes de importar")
+            f"): serviço − IRRF − CSRF = líquido impresso R$ {self._brl(ecos['liquido'])}; "
+            "conferir na nota antes de importar")
         if aviso not in self._sp_avisos:
             self._sp_avisos.append(aviso)
         return inss, ir, contrib, ecos['liquido']
