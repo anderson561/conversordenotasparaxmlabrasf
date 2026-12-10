@@ -4,7 +4,7 @@ com a tag git (`vX.Y.Z`) e o Release publicado no GitHub a cada entrega —
 ver "Processo de Release" em DOCUMENTACAO_CONVERSAO.md.
 """
 
-APP_VERSION = "1.12.2"
+APP_VERSION = "1.12.3"
 
 GITHUB_OWNER = "anderson561"
 GITHUB_REPO = "conversordenotasparaxmlabrasf"
