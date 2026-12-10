@@ -19444,7 +19444,7 @@ class SPPdfExtractor:
                     # Linha da grade com pontuação espúria do OCR e total com
                     # apóstrofo/":" (achado real 2026-12-10, nota nº 00001122)
                     # - ver `_sp2_grade_e_total_tolerantes`.
-                    tolerante = self._sp2_grade_e_total_tolerantes(t, val_serv)
+                    tolerante = None if m_val else self._sp2_grade_e_total_tolerantes(t)
                     if tolerante is not None:
                         val_serv, deducoes, base, aliquota, iss = tolerante
 
@@ -26876,7 +26876,7 @@ class SPPdfExtractor:
         except Exception:
             return ""
 
-    def _sp2_grade_e_total_tolerantes(self, t: str, val_serv: float):
+    def _sp2_grade_e_total_tolerantes(self, t: str):
         """Releitura TOLERANTE da grade Deduções/Base/Alíquota/ISS e do
         "VALOR TOTAL DO SERVIÇO" da NFS-e de São Paulo escaneada, só quando a
         leitura estrita não casou.
@@ -26888,7 +26888,9 @@ class SPPdfExtractor:
         valores da grade passam pela mesma validação estrutural do SP digital
         (`_sp_grade_ler_tokens`: Alíquota é o único "%", ISS = Base x
         Alíquota); o total só é aceito quando é IGUAL à Base menos as
-        Deduções lidas na grade (duas células independentes). Devolve
+        Deduções lidas na grade (duas células independentes) e maior que
+        zero. Chamado só quando o regex estrito do total NÃO casou (nota com
+        total legível, inclusive "R$ 0,00", segue o caminho antigo). Devolve
         `(servicos, deducoes, base, aliquota, iss)` ou `None`."""
         m_lin = re.search(
             r'Valor\s+Total\s+das\s+Dedu[çc][õo]es[^\n]*Base\s+de\s+C[áa]lculo[^\n]*'
@@ -26901,14 +26903,13 @@ class SPPdfExtractor:
         if leitura is None:
             return None
         deducoes, base, aliquota, iss = leitura
-        if not val_serv:
-            m_tot = re.search(
-                r'VALOR\s+TOTAL\s+DO\s+SERVI[ÇC]O\s*=?\s*[\'‘’"“`]?\s*R\$?\s*'
-                r'(\d{1,3}(?:[.:]\d{3})*,\d{2})(?!\d)', t, re.IGNORECASE)
-            if not m_tot:
-                return None
-            val_serv = self._parse_valor(m_tot.group(1).replace(':', '.'))
-        if abs((val_serv - deducoes) - base) > 0.005:
+        m_tot = re.search(
+            r'VALOR\s+TOTAL\s+DO\s+SERVI[ÇC]O\s*=?\s*[\'‘’"“`]?\s*R\$?\s*'
+            r'(\d{1,3}(?:[.:]\d{3})*,\d{2})(?!\d)', t, re.IGNORECASE)
+        if not m_tot:
+            return None
+        val_serv = self._parse_valor(m_tot.group(1).replace(':', '.'))
+        if val_serv <= 0 or abs((val_serv - deducoes) - base) > 0.005:
             return None
         return val_serv, deducoes, base, aliquota, iss
 
@@ -26953,14 +26954,22 @@ class SPPdfExtractor:
         a discriminação fecha sozinha (bruto = serviço, CSRF = combinada,
         bruto − IRRF − CSRF = líquido, sem INSS) mas o lido diverge -> o
         valor divergente vira sentinela 0,00 + aviso e o líquido é o impresso
-        (nunca o IRRF da discriminação no lugar do da grade). Devolve
+        (nunca o IRRF da discriminação no lugar do da grade). Exige o eco
+        "CSRF (...) - R$ <combinada>" e "VALOR LÍQUIDO" na discriminação:
+        sem ele (ex.: APROAR nº 00000229, que lista PIS/Cofins/CSLL/IRRF
+        separados) a nota segue o caminho antigo. Devolve
         `(inss, ir, contrib, liquido)` ou `None` fora deste modelo."""
         if not (self._SP2_PCC_COMBINADA.search(t) and self._SP2_PIS_COFINS_TOTAIS.search(t)) \
                 or contrib <= 0:
             return None
         liquido = round(val_serv - inss - ir - contrib, 2)
         ecos = self._sp2_ecos_discriminacao(t)
-        if ecos['liquido'] is None or abs(liquido - ecos['liquido']) <= 0.011:
+        # Só com a retenção combinada CONFIRMADA pelo próprio prestador na
+        # discriminação ("CSRF (...) - R$ <mesmo valor>" e "VALOR LÍQUIDO");
+        # sem esse eco a nota segue o caminho antigo, sem mudança.
+        if None in (ecos['pcc'], ecos['liquido']) or abs(ecos['pcc'] - contrib) > 0.005:
+            return None
+        if abs(liquido - ecos['liquido']) <= 0.011:
             return inss, ir, contrib, liquido
         disc_fecha = (
             None not in (ecos['bruto'], ecos['irrf'], ecos['pcc'])

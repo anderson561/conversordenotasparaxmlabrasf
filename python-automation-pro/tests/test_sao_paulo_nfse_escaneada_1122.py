@@ -220,3 +220,18 @@ def test_deteccao_sp_digital_com_tomador_de_feira_nao_muda():
     assert ext._detect_layout_page(texto) == LAYOUT_FEIRA
     ext.from_ocr = True
     assert ext._detect_layout_page(texto) == LAYOUT_SAO_PAULO_2
+
+
+def test_sem_eco_csrf_na_discriminacao_segue_o_caminho_antigo(monkeypatch):
+    # Retenção combinada não confirmada pelo prestador: grade como antes.
+    texto = OCR_1122.replace("CSRF", "XXXX")
+    nfse, _ = _parse_ocr(monkeypatch, texto)
+    v = nfse.valores
+    assert v.valor_contribuicoes_sociais_retidas == 0.0
+    assert (v.valor_pis, v.valor_cofins, v.valor_csll, v.valor_ir) == (112.94, 521.3, 808.0, 260.25)
+
+
+def test_total_legivel_zero_nao_usa_releitura_tolerante(monkeypatch):
+    texto = OCR_1122.replace("='R$17:376,67", "= R$ 0,00")
+    nfse, _ = _parse_ocr(monkeypatch, texto)
+    assert (nfse.valores.valor_servicos, nfse.valores.aliquota) == (0.0, 0.0)
