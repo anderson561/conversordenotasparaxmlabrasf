@@ -40,6 +40,7 @@ from . import campinas_novanfse as _campinas_nova
 from . import eldorado_do_sul_nfse as _eldorado
 from . import danfse_rotulos_imagem as _danfse_rot
 from . import danfse_v2_fortaleza as _dfz
+from . import danfse_v2_grade_por_linha as _dfgr
 from datetime import datetime
 import logging
 
@@ -4559,6 +4560,16 @@ class SPPdfExtractor:
                 disc = re.sub(r'\s+', ' ', m.group(1)).strip()
                 if disc:
                     return disc
+
+        if self.layout == LAYOUT_NACIONAL_REFORMA and _dfgr.eh_grade_reconstruida(t):
+            # DANFSe v2.0 escaneada lida por linha da grade (ver
+            # `danfse_v2_grade_por_linha`): a linha da "Descrição do Serviço"
+            # relida no recorte e votada token a token, com aviso.
+            relida = _dfgr.descricao(t)
+            if relida:
+                avisos_d = self.__dict__.setdefault('_reforma_avisos', [])
+                avisos_d.extend(a for a in relida[1] if a not in avisos_d)
+                return relida[0]
 
         if self.layout == LAYOUT_NACIONAL_REFORMA:
             # DANFSe v2.0: o rótulo "Descrição do Serviço" fica na coluna da
@@ -18556,6 +18567,7 @@ class SPPdfExtractor:
             liquido = _rs_apos_v2(r'VALOR\s+L[ÍI]QUIDO\s+DA\s+NFS-?e(?!\s*\+)')
 
             serv = valor_operacao or base
+            liquido_lido = liquido
             if not liquido:
                 liquido = serv
 
@@ -18613,6 +18625,29 @@ class SPPdfExtractor:
             # R$ 61,14 caía em OutrasRetencoes em vez de ValorInss.
             inss = _valor_apos_rotulo_grade_v2(r'Contribui[çc][ãa]o\s+Previdenci[áa]ria\s*-\s*Retid[ao]')
             contrib_sociais = _valor_apos_rotulo_grade_v2(r'Contribui[çc][õo]es\s+Sociais\s*-\s*Retidas')
+
+            # DANFSe v2.0 escaneada lida por linha da grade e reconstruída
+            # pelas células (ver `danfse_v2_grade_por_linha`; achado real
+            # 2026-12-10, nº 2600000001092/SOTREQ, Simões Filho/BA): o
+            # "Retidas" de "Contribuições Sociais - Retidas" (colado na borda
+            # direita) e o espaço em "NF S-e" do VALOR LÍQUIDO somem/aparecem
+            # na leitura. As leituras tolerantes só valem quando fecham com o
+            # que a própria nota imprime: o "Total das Retenções (ISSQN /
+            # Federais)" e serviço - retenções = líquido.
+            if _dfgr.eh_grade_reconstruida(t):
+                total_ret = _valor_apos_rotulo_grade_v2(
+                    r'Total\s+das\s+Reten[çc][õo]es\s*\(\s*ISSQN\s*/\s*Federais\s*\)')
+                iss_ret_v = iss if iss_retido else 0.0
+                if not contrib_sociais and total_ret:
+                    cand = _valor_apos_rotulo_grade_v2(r'Contribui[çc][õo]es\s+Sociais\s*-?(?:[ \t]*Retidas)?')
+                    if cand and abs(iss_ret_v + irrf + inss + cand - total_ret) <= 0.01:
+                        contrib_sociais = cand
+                if not liquido_lido:
+                    cand = _rs_apos_v2(r'VALOR\s+L[ÍI]QUIDO\s+DA\s+NF\s*S-?e(?!\s*\+)')
+                    retencoes = iss_ret_v + irrf + inss + contrib_sociais
+                    if cand and serv and abs(serv - retencoes - cand) <= 0.01 \
+                            and (not total_ret or abs(retencoes - total_ret) <= 0.01):
+                        liquido = cand
 
             # Achado real 2026-09-15 (nota nº 5/SBS SOLUÇÕES INTEGRADAS DE
             # SEGURANÇA ELETRÔNICA, "Serviços sem a incidência de ISSQN e
@@ -22602,6 +22637,27 @@ class SPPdfExtractor:
                     if texto_celulas and self._detect_layout_page(texto_celulas) == LAYOUT_NACIONAL_REFORMA \
                             and re.search(r'PRESTADOR\s*/\s*FORNECEDOR', texto_celulas, re.IGNORECASE):
                         best_text = texto_celulas
+                # DANFSe v2.0 ESCANEADA lida POR LINHA da grade, com as duas
+                # entidades legíveis - achado real 2026-12-10, nº
+                # 2600000001092, SOTREQ S/A -> SINAL CONSTRUTORA (Simões
+                # Filho/BA): "BC ISSQN Alíquota Aplicada Retenção do ISSQN
+                # ISSQN Apurado" numa linha e os 4 valores na seguinte - BC
+                # 8,35 e ISSQN 8.348,02. A reconstrução pela grade substitui a
+                # leitura original só quando esta NÃO fecha BC x alíquota =
+                # ISSQN Apurado e a reconstruída fecha (ver
+                # `danfse_v2_grade_por_linha`); a linha da "Descrição do
+                # Serviço" é relida no recorte e votada.
+                elif self._detect_layout_page(best_text) == LAYOUT_NACIONAL_REFORMA \
+                        and not _dfz.eh_danfse_v2_fortaleza(best_text) \
+                        and self._danfse_v2_valores_fecham(best_text) is False:
+                    img_v2 = img.rotate(-best_angle, expand=True) if best_angle else img
+                    texto_celulas = self._ocr_celulas_danfse_v2(img_v2)
+                    if texto_celulas and self._detect_layout_page(texto_celulas) == LAYOUT_NACIONAL_REFORMA \
+                            and re.search(r'PRESTADOR\s*/\s*FORNECEDOR', texto_celulas, re.IGNORECASE) \
+                            and self._danfse_v2_entidades_legiveis(texto_celulas) \
+                            and self._danfse_v2_valores_fecham(texto_celulas):
+                        relida = _dfgr.reler_descricao(page) if not best_angle else ''
+                        best_text = '\n'.join(x for x in (texto_celulas, _dfgr.MARC_GRADE, relida) if x)
 
                 # DANFSe v2.0 de Fortaleza/CE ("Sistema Próprio do Município")
                 # ESCANEADA - achado real 2026-12-07, MEDISERVICE -> SINDICATO
@@ -23480,6 +23536,21 @@ class SPPdfExtractor:
             return tentativas[0]
         except Exception:
             return ""
+
+    def _danfse_v2_valores_fecham(self, t: str) -> Optional[bool]:
+        """A leitura de uma DANFSe v2.0 fecha BC ISSQN x alíquota = ISSQN
+        Apurado? Roda o próprio `_extrair_valores` da v2.0 num extrator
+        descartável. None quando falta algum dos três valores (sem juízo)."""
+        try:
+            sonda = type(self)(self.pdf_path)
+            sonda.raw_text = t
+            sonda.layout = LAYOUT_NACIONAL_REFORMA
+            v = sonda._extrair_valores()
+        except Exception:
+            return None
+        if not (v.base_calculo and v.aliquota and v.valor_iss):
+            return None
+        return _dfgr.valores_fecham(v.base_calculo, v.aliquota, v.valor_iss)
 
     def _danfse_v2_entidades_legiveis(self, t: str) -> bool:
         """A leitura OCR original de uma DANFSe v2.0 já identifica as duas
