@@ -39,6 +39,7 @@ from . import natal_nfse as _natal
 from . import fortaleza_nfse_escaneada as _fort_esc
 from . import campinas_novanfse as _campinas_nova
 from . import eldorado_do_sul_nfse as _eldorado
+from . import raizen_nfse as _raizen
 from . import danfse_rotulos_imagem as _danfse_rot
 from . import danfse_v2_fortaleza as _dfz
 from . import danfse_v2_grade_por_linha as _dfgr
@@ -229,6 +230,7 @@ LAYOUT_FATURA_LOCACAO_EQUIPAMENTOS = 'fatura_locacao_equipamentos'  # Impresso "
 # o extrator é escolhido por layout em `_nota_loc_campos`).
 _LAYOUTS_NOTA_LOCACAO = (LAYOUT_NOTA_LOCACAO, LAYOUT_NOTA_DEBITO_LOCACAO, LAYOUT_FATURA_LOCACAO_PERIODO, LAYOUT_FATURA_LOCACAO_EQUIPAMENTOS)
 LAYOUT_ELDORADO_DO_SUL = 'eldorado_do_sul_rs'  # Município de Eldorado do Sul/RS, portal municipal govbr.cloud ("nfseeldoradodosul.govbr.cloud/nfse.portal"), título "Nota Fiscal de Serviços Eletrônica (DANFSE)" - NÃO é a DANFSe Nacional nem NF-e. Achado real 2026-11-19: DELL_NF2955797.pdf (DELL COMPUTADORES DO BRASIL LTDA -> NAUTICA INDUSTRIA E COMERCIO DE MOVEIS E SERVICOS LTDA, nota 202600002955797, R$ 151,52, ISS 2% não retido), PDF SEM camada de texto (OCR). Antes: LAYOUT_GENERICO -> "Layout não reconhecido" -> nenhum XML. Nota montada inteira por `eldorado_do_sul_nfse.py` (texto de página inteira + recortes dedicados do cabeçalho/emissão/CNPJ e e-mail do tomador; número e código verificador conferidos com o texto do código de barras = número + código + CNPJ do prestador)
+LAYOUT_RAIZEN = 'raizen_sp'  # NFS-e de São Paulo/SP REPRODUZIDA pela Raízen ("Essa é uma nota gerada pela RAÍZEN a partir dos dados disponibilizados no site da prefeitura"; logo "raízen power"; cartões Número da Nota / Referência / Vencimento / Valor Líquido a pagar; TOMADOR | PRESTADOR lado a lado; RESUMO FINANCEIRO | OUTRAS INFORMAÇÕES; DADOS BANCÁRIOS; CONSULTA DA NOTA) - NÃO é o espelho da Prefeitura de SP (LAYOUT_SAO_PAULO). PDF DIGITAL. Achado real 2026-12-15: `RAIZEN 11-2026.pdf`, nota 4431, RAIZEN COMERCIALIZADORA DE ENERGIA LTDA -> GUARAJUBA MALLS S/A (Camaçari/BA), R$ 2.000,93, ISS 5% não retido, PIS/COFINS/CSLL/IRRF retidos em separado (antes: LAYOUT_GENERICO -> "Layout não reconhecido" -> "parece ser baseado em imagem/scan"). O texto corrido vem com as colunas intercaladas: nota montada inteira por `raizen_nfse.py` a partir de segmentos posicionados (LTChar). Detecção pela frase de reprodução da Raízen + título da NFS-e, ANTES de São Paulo/Camaçari (o texto cita os dois municípios). Referência impressa ("outubro/2026") = competência; os rótulos "PIS/COFINS/CSLL/IRRF Retido" são retenções (a frase padrão SP "(3) ... valores totais sobre a operação" não as zera aqui)
 
 # Marcas do template da PRÓPRIA Prefeitura de Lauro de Freitas/BA (cabeçalho
 # "MUNICIPIO DE LAURO DE FREITAS / Secretaria da Fazenda / Coordenação
@@ -893,6 +895,11 @@ class SPPdfExtractor:
         # estreito em `eldorado_do_sul_nfse.eh_template` - ver LAYOUT_ELDORADO_DO_SUL.
         if _eldorado.eh_template(t):
             return LAYOUT_ELDORADO_DO_SUL
+        # NFS-e de SP reproduzida pela Raízen: frase de reprodução + título
+        # (`raizen_nfse.eh_raizen`), antes de São Paulo/Camaçari - o texto cita
+        # "São Paulo - SP" e "Camaçari - BA". Ver LAYOUT_RAIZEN.
+        if _raizen.eh_raizen(t):
+            return LAYOUT_RAIZEN
         # Impresso "NOTA DE LOCAÇÃO" (locação de bem móvel, não é NFS-e) logo
         # depois de Saubara e antes de qualquer fallback municipal/de cidade
         # solta: o texto cita "SIMOES FILHO"/"Município" do destinatário e o
@@ -1485,6 +1492,11 @@ class SPPdfExtractor:
         # estreito em `eldorado_do_sul_nfse.eh_template` - ver LAYOUT_ELDORADO_DO_SUL.
         if _eldorado.eh_template(t):
             return LAYOUT_ELDORADO_DO_SUL
+        # NFS-e de SP reproduzida pela Raízen: frase de reprodução + título
+        # (`raizen_nfse.eh_raizen`), antes de São Paulo/Camaçari - o texto cita
+        # "São Paulo - SP" e "Camaçari - BA". Ver LAYOUT_RAIZEN.
+        if _raizen.eh_raizen(t):
+            return LAYOUT_RAIZEN
         # Impresso "NOTA DE LOCAÇÃO" (locação de bem móvel, não é NFS-e) logo
         # depois de Saubara e antes de qualquer fallback municipal/de cidade
         # solta: o texto cita "SIMOES FILHO"/"Município" do destinatário e o
@@ -27889,6 +27901,43 @@ class SPPdfExtractor:
         print(f"[*] PDF '{self.pdf_path}' sem texto detectado. Iniciando extração via OCR (Tesseract)...")
         return "\n\x0c\n".join(self._ocr_page(i) for i in range(n_pages))
 
+    def _parse_raizen(self) -> Nfse:
+        """NFS-e de SP reproduzida pela Raízen (LAYOUT_RAIZEN). Campos lidos
+        por `raizen_nfse.extrair` a partir dos segmentos POSICIONADOS da
+        página (o texto corrido intercala as colunas). Sem camada de texto
+        (scan) não há posição para ler: falha explícita em vez de nota
+        montada às cegas."""
+        pagina = (getattr(self, '_pagina_hint', None) or 1) - 1
+        segmentos, largura = _raizen.ler_segmentos(self.pdf_path, pagina)
+        if not segmentos:
+            raise ValueError(
+                f"NFS-e Raízen na página {pagina + 1} sem camada de texto (scan/foto) - "
+                "este layout só é lido de PDF digital")
+        nota = _raizen.extrair(segmentos, largura, _ibge_resolver, self._validate_cnpj_cpf)
+        avisos = list(nota.avisos)
+        for papel, ent in (('prestador', nota.prestador), ('tomador', nota.tomador)):
+            end = ent.endereco
+            aviso = _ibge_resolver.aviso_fallback_capital(end.municipio, end.uf, end.codigo_municipio, papel)
+            if aviso and aviso not in avisos:
+                avisos.append(aviso)
+        if re.search(self.NOTA_CANCELADA_PATTERN, self.raw_text, re.IGNORECASE | re.MULTILINE):
+            avisos.append(
+                "Documento traz indicação de CANCELAMENTO/desistência do serviço - valores "
+                "extraídos normalmente da nota, mas confira se ela deve mesmo ser escriturada "
+                "antes de importar no sistema contábil")
+        return Nfse(
+            numero=nota.numero,
+            codigo_verificacao=nota.codigo_verificacao,
+            data_emissao=nota.data_emissao,
+            competencia=nota.competencia,
+            prestador=nota.prestador,
+            tomador=nota.tomador,
+            discriminacao=nota.discriminacao,
+            servico_codigo=nota.codigo_servico,
+            valores=nota.valores,
+            avisos=avisos,
+        )
+
     def _parse_eldorado_do_sul(self) -> Nfse:
         """NFS-e de Eldorado do Sul/RS (LAYOUT_ELDORADO_DO_SUL). Recortes de
         OCR dedicados só quando a página veio de OCR; campos, conferências e
@@ -27969,6 +28018,8 @@ class SPPdfExtractor:
         LAYOUT_DACTE_OS: ((None, '_parse_dacte_os'),),
         # Eldorado do Sul/RS - `eldorado_do_sul_nfse.py`.
         LAYOUT_ELDORADO_DO_SUL: ((None, '_parse_eldorado_do_sul'),),
+        # NFS-e de SP reproduzida pela Raízen - `raizen_nfse.py`.
+        LAYOUT_RAIZEN: ((None, '_parse_raizen'),),
     }
 
     def _rotas_aplicaveis(self) -> Iterator[Callable[[], Optional[Union[Nfse, NfeProduto, CteOS]]]]:

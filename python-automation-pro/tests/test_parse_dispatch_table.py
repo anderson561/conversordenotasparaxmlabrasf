@@ -20,6 +20,7 @@ ROTAS_ESPERADAS = {
     pe.LAYOUT_FORTALEZA: '_parse_fortaleza_escaneada',
     pe.LAYOUT_DACTE_OS: '_parse_dacte_os',
     pe.LAYOUT_ELDORADO_DO_SUL: '_parse_eldorado_do_sul',
+    pe.LAYOUT_RAIZEN: '_parse_raizen',
 }
 COM_GATE = {pe.LAYOUT_CAMPINAS, pe.LAYOUT_FORTALEZA}
 

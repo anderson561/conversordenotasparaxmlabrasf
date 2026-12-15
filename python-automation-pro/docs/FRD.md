@@ -49,7 +49,7 @@ Prioridade: **M** = obrigatório (já entregue e coberto); **D** = desejável. T
 
 | ID | Requisito | Prior. | Critérios de aceitação |
 | --- | --- | --- | --- |
-| RF-011 | Identificar automaticamente o layout do documento (`_detect_layout`) e de cada página (`_detect_layout_page`). | M | Os 74 layouts da §3 reconhecidos pelo texto real (digital e/ou OCR) dos casos que os originaram. |
+| RF-011 | Identificar automaticamente o layout do documento (`_detect_layout`) e de cada página (`_detect_layout_page`). | M | Os 75 layouts da §3 reconhecidos pelo texto real (digital e/ou OCR) dos casos que os originaram. |
 | RF-012 | Detectar DANFE (NF-e Modelo 55) e DACTE OS (CT-e Modelo 67) estruturalmente, antes de qualquer layout de NFS-e. | M | DANFE: "DANFE" + "Documento Auxiliar da Nota Fiscal Eletrônica" + "0-ENTRADA/1-SAÍDA", independente do emitente. |
 | RF-013 | Discriminar variantes digital × escaneada do mesmo município quando há layouts dedicados. | M | Ex.: Camaçari CPqD digital → `camacari_cpqd`; escaneada → `camacari_ba_scan_v3` (superset de `camacari_ba_scan`). |
 | RF-014 | Aplicar o layout genérico quando nenhum específico casa. | M | Documento não catalogado produz XML com o que for extraível e avisos para o que não for. |
@@ -146,9 +146,9 @@ Prioridade: **M** = obrigatório (já entregue e coberto); **D** = desejável. T
 | RF-094 | Troca resiliente e falha visível. | Até 10 tentativas espaçadas de 2 s; falha gravada em log temporário e exibida na abertura seguinte; pasta anterior restaurada em caso de falha (onedir). |
 | RF-095 | Não atualizar quando executado a partir do código-fonte. | Fluxo abortado com aviso. |
 
-## 3. Catálogo de layouts (74)
+## 3. Catálogo de layouts (75)
 
-Contagem derivada das constantes `LAYOUT_*` de `src/extractors/pdf_extractor.py` (77) menos as 3 que não contam como layout de serviço numerado: `camacari_ba_scan_v3` (superset interno do Camaçari escaneado), `danfe_produto` (NF-e Modelo 55) e `dacte_os` (CT-e OS Modelo 67) — estes dois têm seção própria (§4). Descrições genéricas; o detalhe de cada layout está em [`DOCUMENTACAO_CONVERSAO.md`](../DOCUMENTACAO_CONVERSAO.md).
+Contagem derivada das constantes `LAYOUT_*` de `src/extractors/pdf_extractor.py` (78) menos as 3 que não contam como layout de serviço numerado: `camacari_ba_scan_v3` (superset interno do Camaçari escaneado), `danfe_produto` (NF-e Modelo 55) e `dacte_os` (CT-e OS Modelo 67) — estes dois têm seção própria (§4). Descrições genéricas; o detalhe de cada layout está em [`DOCUMENTACAO_CONVERSAO.md`](../DOCUMENTACAO_CONVERSAO.md).
 
 ### 3.1 NFS-e de prefeituras (38)
 
@@ -174,7 +174,7 @@ Contagem derivada das constantes `LAYOUT_*` de `src/extractors/pdf_extractor.py`
 | `danfse_nacional` | DANFSe v1.0 |
 | `danfse_nacional_reforma` | DANFSe v2.0 (reforma tributária; superset da v1.0) |
 
-### 3.3 Documentos de serviço de emitentes/plataformas específicos (7)
+### 3.3 Documentos de serviço de emitentes/plataformas específicos (8)
 
 | Layout | Descrição genérica |
 | --- | --- |
@@ -185,6 +185,7 @@ Contagem derivada das constantes `LAYOUT_*` de `src/extractors/pdf_extractor.py`
 | `sp_caixa_cartoes` | Fatura de taxa de serviço de cartões pré-pagos (plataforma Qive) |
 | `osasco_nfr_repasse` | NF-R de Repasse (Osasco/SP) |
 | `sem_parar_fatura` | Nota fiscal fatura de serviços de pedágio/tag veicular |
+| `raizen_sp` | NFS-e de São Paulo/SP reproduzida pelo próprio emitente a partir dos dados da prefeitura |
 
 ### 3.4 Faturas e notas de locação (19)
 
@@ -208,7 +209,7 @@ Contagem derivada das constantes `LAYOUT_*` de `src/extractors/pdf_extractor.py`
 | --- | --- |
 | `generico` | Qualquer documento não reconhecido |
 
-**Total: 38 + 2 + 7 + 19 + 7 + 1 = 74.**
+**Total: 38 + 2 + 8 + 19 + 7 + 1 = 75.**
 
 ## 4. Documentos ICMS (fora da contagem de layouts)
 

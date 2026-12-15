@@ -11,6 +11,12 @@ completo) ficam em arquivos próprios: [CHANGELOG_BRASILIA.md](CHANGELOG_BRASILI
 sessão, de todos os layouts/fixes entregues está em
 [DOCUMENTACAO_CONVERSAO.md](DOCUMENTACAO_CONVERSAO.md).
 
+## [Não lançado]
+
+### Adicionado
+
+- **Novo layout `raizen_sp` — NFS-e de São Paulo/SP reproduzida pela Raízen** (`RAIZEN 11-2026.pdf`, nota nº 4431, RAIZEN COMERCIALIZADORA DE ENERGIA LTDA 52.004.535/0001-34 → GUARAJUBA MALLS S/A 24.890.395/0001-03, Camaçari/BA, R$ 2.000,93). PDF digital com a frase "Essa é uma nota gerada pela RAÍZEN a partir dos dados disponibilizados no site da prefeitura": nenhuma marca da cadeia de detecção casava (não há o cabeçalho "PREFEITURA DO MUNICÍPIO DE SÃO PAULO"), a página virava `LAYOUT_GENERICO`, era descartada como "Layout não reconhecido" e a conversão terminava com "parece ser baseado em imagem/scan ou vazio". Agora a frase de reprodução + o título "NOTA FISCAL ELETRÔNICA DE SERVIÇOS - NFS-e" roteiam para `LAYOUT_RAIZEN` (antes de São Paulo/Camaçari, que o texto cita) e a nota é montada por `src/extractors/raizen_nfse.py` (entrada em `_ROTAS_PARSE`) a partir de trechos POSICIONADOS da página (o texto corrido intercala as colunas TOMADOR | PRESTADOR e os rótulos/valores do RESUMO FINANCEIRO). Número 4431, código JDTTQ5IJ, emissão 03/11/2026, competência = Referência impressa (outubro/2026 → 2026-10), item 03115 (código municipal paulistano, como no layout SP), ISS 5% R$ 100,04 não retido, PIS/COFINS/CSLL/IRRF retidos **em separado** (13,01 / 60,03 / 20,01 / 30,01 — a frase padrão SP "(3) ... valores totais sobre a operação" não as zera: os rótulos dizem "Retido" e o líquido 1.877,87 fecha com elas descontadas; no Conjunto de Dados saem em ValorPis/ValorCofins/ValorCsll/ValorIr, sem a regra da PCC combinada). Conferências com aviso: ISS = serviço × alíquota, líquido = serviço − retenções, cabeçalho × resumo, número/CNPJ dentro do Identificador Nacional. Logradouro do tomador não impresso → "Não informado" + aviso. Contagem de layouts 74 → 75. Teste `tests/test_layout_raizen_4431.py` (texto e trechos posicionados reais do PDF).
+
 ## [1.12.3] - 2026-12-10
 
 ### Alterado
