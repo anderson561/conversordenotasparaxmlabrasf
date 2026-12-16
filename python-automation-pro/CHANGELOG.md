@@ -11,6 +11,18 @@ completo) ficam em arquivos próprios: [CHANGELOG_BRASILIA.md](CHANGELOG_BRASILI
 sessão, de todos os layouts/fixes entregues está em
 [DOCUMENTACAO_CONVERSAO.md](DOCUMENTACAO_CONVERSAO.md).
 
+## [Não lançado]
+
+### Corrigido
+
+- **Retenção COMBINADA de "Contribuições Sociais Retidas" é o único valor de PCC — PIS/COFINS impressos ao lado são desconsiderados** (decisão do usuário 2026-12-16; achado real: APROAR PLANEJAMENTO PATRIMONIAL LTDA nº 00000229, São Paulo/SP escaneada, `Notas/122026/APROAR NF 229  07 DEZ042.pdf`). A nota imprime "Contribuições Sociais - Retidas" R$ 1.852,05 com a descrição "3 - PIS/COFINS/CSLL Retidos" (4,65% inteiro) e as caixas COFINS 1.194,87 / PIS/PASEP 258,89 ("valores totais sobre a operação"). Antes saía PIS 258,89 + COFINS 1.194,87 + CSLL 1.852,05 — dupla contagem do PCC — e o líquido calculado (35.925,75) divergia do impresso na discriminação (37.379,51). Agora:
+  - **Conjunto de Dados:** com combinada > 0, `ValorPis`/`ValorCofins` 0,00, `ValorCsll` = só a combinada (nada somado), `OutrasRetencoes` sem a combinada. Antes a combinada só ia para `ValorCsll` quando PIS/COFINS/CSLL estavam todos zerados; com PIS/COFINS preenchidos ela caía em `OutrasRetencoes` (que o conjunto 111 não lê) e PIS/COFINS saíam em paralelo.
+  - **ABRASF:** com combinada > 0, `ValorPis`/`ValorCofins`/`ValorCsll` 0.00 (nos dois blocos de valores); a combinada continua em `OutrasRetencoes`, como já saía.
+  - **São Paulo/SP escaneada (modelo "Contribuição Previdenciária")**: a linha "Contribuições Sociais - Retidas" continua em `ValorCsll` (tag inalterada), mas, quando declarada "3 - PIS/COFINS/CSLL Retidos", as caixas COFINS/PIS/PASEP são zeradas e o líquido fecha com o impresso. Sem essa descrição a linha é só a CSLL e PIS/COFINS são retenções de verdade (APROAR nº 00000228) — inalterada. O mesmo critério vale no caminho genérico que lê "Contribuições Sociais - Retidas" como CSLL.
+  - **Ribeirão Pires/SP (Ginfes):** combinada impressa junto de PIS/COFINS/CSLL itemizados agora mantém a combinada e desconsidera os itemizados (antes era o inverso), com aviso.
+  - Notas com PIS/COFINS/CSLL retidos em separado e sem combinada (ex.: Raízen nº 4431) não mudam. Testes `tests/test_pcc_combinada_desconsidera_pis_cofins.py` (10; 6 falham na main). Ajustados à regra nova: `test_conjunto_pcc_contrib_sociais_retidas_6041.py::test_conjunto_pis_cofins_csll_ao_lado_da_combinada_sao_desconsiderados` (antes `..._separados_nao_muda`) e `test_sao_paulo_nfse_escaneada_1122.py::test_sem_eco_csrf_na_discriminacao_segue_o_caminho_antigo`. Suíte 1954 → 1964 verdes (+22 pulados). Contagem de layouts inalterada (75).
+  - Regressão main × branch nos 203 PDFs da pasta de notas, nas duas saídas (ABRASF e Conjunto): mudaram só 3 notas, todas com "3 - PIS/COFINS/CSLL Retidos" impresso — APROAR nº 00000229 (PIS 258,89 / COFINS 1.194,87 → 0; líquido 35.925,75 → 37.379,51, o impresso), TELERISCO nº 00535984 (PIS 2,24 / COFINS 10,35 → 0; líquido 316,40 → 328,99 = 345,03 − 16,04) e TELERISCO nº 00535953 (PIS 2,04 / COFINS 9,41 → 0; líquido 287,70 → 299,15 = 313,74 − 14,59); `ValorCsll` (combinada) inalterado. As demais diferenças são só o horário de `datetime.now()`.
+
 ## [1.13.0] - 2026-12-15
 
 ### Adicionado
