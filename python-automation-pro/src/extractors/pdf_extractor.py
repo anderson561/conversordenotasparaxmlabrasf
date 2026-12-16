@@ -19578,6 +19578,9 @@ class SPPdfExtractor:
             )
             if m_grid:
                 inss, pis, cofins, ir, csll, outras, liquido = (self._parse_valor(g) for g in m_grid.groups())
+                if self._salvador_pis_cofins_fora_da_combinada(t, m_grid.group(0), val_serv, inss, pis,
+                                                               cofins, ir, csll, outras, liquido):
+                    pis = cofins = 0.0
             else:
                 inss = pis = cofins = ir = csll = outras = 0.0
                 liquido = val_serv
@@ -26968,6 +26971,32 @@ class SPPdfExtractor:
             m = re.search(rx, fonte, re.IGNORECASE)
             ecos[chave] = self._parse_valor(m.group(1)) if m else None
         return ecos
+
+    @staticmethod
+    def _salvador_pis_cofins_fora_da_combinada(t: str, grade: str, val_serv: float, inss: float,
+                                               pis: float, cofins: float, ir: float, csll: float,
+                                               outras: float, liquido: float) -> bool:
+        """Nota Salvador cuja 5ª coluna da grade é "Contribuições Sociais (R$)"
+        (retenção PCC COMBINADA, lida em `valor_csll`) e que imprime também
+        "Valor PIS"/"Valor COFINS" de APURAÇÃO PRÓPRIA (achado real
+        2026-12-16, nº 00001884, NESTOR TAVORA ADVOGADOS: PIS 71,50 + COFINS
+        330,00 ao lado de Contribuições Sociais 511,50; "Os valores de
+        PIS/COFINS referem-se aos Valores de Apuração Própria"). Decisão do
+        usuário 2026-12-16: a combinada é o único PCC, PIS/COFINS
+        desconsiderados. Exige, além do rótulo "Sociais" na grade ou da frase
+        de apuração própria, que o Valor Líquido IMPRESSO feche SEM descontar
+        PIS/COFINS e NÃO feche descontando-os - PIS/COFINS que são retenção
+        de verdade nunca são zerados."""
+        if not (pis or cofins) or csll <= 0 or liquido <= 0 or val_serv <= 0:
+            return False
+        cabecalho = grade.split('\n', 1)[0]
+        if not (re.search(r'Sociais', cabecalho, re.IGNORECASE)
+                or re.search(r'PIS\s*/\s*COFINS\s+referem-se\s+aos\s+Valores\s+de\s+Apura',
+                             t, re.IGNORECASE)):
+            return False
+        sem_pc = val_serv - inss - ir - csll - outras
+        com_pc = sem_pc - pis - cofins
+        return abs(sem_pc - liquido) <= 0.02 and abs(com_pc - liquido) > 0.02
 
     def _sp2_pcc_combinada(self, t: str, val_serv: float, inss: float, ir: float, contrib: float):
         """Modelo da grade com PIS/COFINS/CSLL retidos JUNTOS ("Descrição
