@@ -68,9 +68,15 @@ class ConjuntoDadosTransformer:
         conjunto 111 do Domínio nunca lê `OutrasRetencoes` e ativa o CRF por
         `ValorCsll > 0` (convenção de Salvador, já validada na importação).
         Achado real 2026-12-04: NFS-e nº 6041 (Rio de Janeiro/RJ). Só no
-        Conjunto de Dados; a saída ABRASF continua somando em OutrasRetencoes."""
-        return (v.valor_contribuicoes_sociais_retidas > 0
-                and v.valor_pis == 0 and v.valor_cofins == 0 and v.valor_csll == 0)
+        Conjunto de Dados; a saída ABRASF continua somando em OutrasRetencoes.
+
+        Decisão do usuário (2026-12-16): a combinada é o ÚNICO valor de PCC
+        da nota - PIS/COFINS/CSLL impressos ao lado dela são desconsiderados
+        (ValorPis/ValorCofins 0,00, ValorCsll = só a combinada, sem somar).
+        Antes a regra exigia PIS/COFINS/CSLL zerados e, com PIS/COFINS
+        preenchidos, a combinada ia para OutrasRetencoes (que o Domínio não
+        lê) e PIS/COFINS saíam em paralelo."""
+        return v.valor_contribuicoes_sociais_retidas > 0
 
     @staticmethod
     def _aliquota(aliquota: float) -> str:
@@ -150,12 +156,13 @@ class ConjuntoDadosTransformer:
         valores = ET.SubElement(servico, 'Valores')
         ET.SubElement(valores, 'ValorServicos').text = self._dec(v.valor_servicos)
         ET.SubElement(valores, 'ValorDeducoes').text = self._dec(v.valor_deducoes)
-        ET.SubElement(valores, 'ValorPis').text = self._dec(v.valor_pis)
-        ET.SubElement(valores, 'ValorCofins').text = self._dec(v.valor_cofins)
+        pis, cofins, csll = Abrasf201Transformer._pis_cofins_csll(nfse)
+        ET.SubElement(valores, 'ValorPis').text = self._dec(pis)
+        ET.SubElement(valores, 'ValorCofins').text = self._dec(cofins)
         ET.SubElement(valores, 'ValorInss').text = self._dec(v.valor_inss)
         ET.SubElement(valores, 'ValorIr').text = self._dec(v.valor_ir)
         ET.SubElement(valores, 'ValorCsll').text = self._dec(
-            v.valor_contribuicoes_sociais_retidas if pcc_em_csll else v.valor_csll)
+            v.valor_contribuicoes_sociais_retidas if pcc_em_csll else csll)
         ET.SubElement(valores, 'IssRetido').text = "1" if v.iss_retido else "2"
         ET.SubElement(valores, 'ValorIss').text = self._dec(v.valor_iss)
         # Decisão do usuário (2026-11-27): só quando o ISS retido foi de fato

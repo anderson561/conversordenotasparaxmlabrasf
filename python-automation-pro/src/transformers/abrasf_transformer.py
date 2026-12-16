@@ -35,6 +35,20 @@ class Abrasf201Transformer:
         ao mesmo tempo que o campo combinado."""
         return nfse.valores.outras_retencoes + nfse.valores.valor_contribuicoes_sociais_retidas
 
+    @staticmethod
+    def _pis_cofins_csll(nfse: Nfse) -> tuple:
+        """`(ValorPis, ValorCofins, ValorCsll)` a emitir. Decisão do usuário
+        (2026-12-16): havendo "Contribuições Sociais Retidas" (retenção
+        COMBINADA de PIS/COFINS/CSLL) > 0, ela é o ÚNICO valor de PCC da nota -
+        PIS/COFINS/CSLL impressos ao lado (ex.: tributos totais da operação,
+        "PIS/COFINS Próprio") são desconsiderados, nunca somados nem emitidos
+        em paralelo (achado: dupla contagem de PCC). Sem combinada, os três
+        saem como lidos (ex.: PIS/COFINS/CSLL retidos em separado)."""
+        v = nfse.valores
+        if v.valor_contribuicoes_sociais_retidas > 0:
+            return 0.0, 0.0, 0.0
+        return v.valor_pis, v.valor_cofins, v.valor_csll
+
     def _append_cpf_cnpj(self, parent, raw_doc: str, preferred: str = "cnpj"):
         """
         Garante geração consistente de CPF/CNPJ para evitar
@@ -106,11 +120,12 @@ class Abrasf201Transformer:
         valores_nfse = ET.SubElement(inf_nfse, 'ValoresNfse')
         ET.SubElement(valores_nfse, 'ValorServicos').text = f"{nfse.valores.valor_servicos:.2f}"
         ET.SubElement(valores_nfse, 'ValorDeducoes').text = f"{nfse.valores.valor_deducoes:.2f}"
-        ET.SubElement(valores_nfse, 'ValorPis').text = f"{nfse.valores.valor_pis:.2f}"
-        ET.SubElement(valores_nfse, 'ValorCofins').text = f"{nfse.valores.valor_cofins:.2f}"
+        pis, cofins, csll = self._pis_cofins_csll(nfse)
+        ET.SubElement(valores_nfse, 'ValorPis').text = f"{pis:.2f}"
+        ET.SubElement(valores_nfse, 'ValorCofins').text = f"{cofins:.2f}"
         ET.SubElement(valores_nfse, 'ValorInss').text = f"{nfse.valores.valor_inss:.2f}"
         ET.SubElement(valores_nfse, 'ValorIr').text = f"{nfse.valores.valor_ir:.2f}"
-        ET.SubElement(valores_nfse, 'ValorCsll').text = f"{nfse.valores.valor_csll:.2f}"
+        ET.SubElement(valores_nfse, 'ValorCsll').text = f"{csll:.2f}"
         ET.SubElement(valores_nfse, 'OutrasRetencoes').text = f"{self._outras_retencoes_total(nfse):.2f}"
         ET.SubElement(valores_nfse, 'BaseCalculo').text = f"{nfse.valores.base_calculo:.2f}"
         ET.SubElement(valores_nfse, 'Aliquota').text = self._format_aliquota(nfse.valores.aliquota)
@@ -171,11 +186,11 @@ class Abrasf201Transformer:
         valores = ET.SubElement(servico, 'Valores')
         ET.SubElement(valores, 'ValorServicos').text = f"{nfse.valores.valor_servicos:.2f}"
         ET.SubElement(valores, 'ValorDeducoes').text = f"{nfse.valores.valor_deducoes:.2f}"
-        ET.SubElement(valores, 'ValorPis').text = f"{nfse.valores.valor_pis:.2f}"
-        ET.SubElement(valores, 'ValorCofins').text = f"{nfse.valores.valor_cofins:.2f}"
+        ET.SubElement(valores, 'ValorPis').text = f"{pis:.2f}"
+        ET.SubElement(valores, 'ValorCofins').text = f"{cofins:.2f}"
         ET.SubElement(valores, 'ValorInss').text = f"{nfse.valores.valor_inss:.2f}"
         ET.SubElement(valores, 'ValorIr').text = f"{nfse.valores.valor_ir:.2f}"
-        ET.SubElement(valores, 'ValorCsll').text = f"{nfse.valores.valor_csll:.2f}"
+        ET.SubElement(valores, 'ValorCsll').text = f"{csll:.2f}"
         ET.SubElement(valores, 'OutrasRetencoes').text = f"{self._outras_retencoes_total(nfse):.2f}"
         if getattr(nfse.valores, 'valor_iss_retido', 0) > 0 or nfse.valores.iss_retido:
             ET.SubElement(valores, 'ValorIssRetido').text = f"{getattr(nfse.valores, 'valor_iss_retido', 0.0):.2f}"

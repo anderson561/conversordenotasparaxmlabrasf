@@ -3280,10 +3280,13 @@ class SPPdfExtractor:
         outras = v.get('outras_retencoes', 0.0)
         contrib = v.get('contribuicoes_sociais_retidas', 0.0)
         if contrib and (pis or cofins or csll):
+            # Decisão do usuário (2026-12-16): a combinada é o ÚNICO valor de
+            # PCC - PIS/COFINS/CSLL itemizados ao lado são desconsiderados
+            # (antes era o contrário: a combinada é que era descartada).
             self._rp_aviso(f"\"Contribuições Sociais - Retidas\" (R$ {_br(contrib)}) impressas junto "
-                           "de PIS/COFINS/CSLL retidos itemizados - não somadas para não duplicar; "
-                           "confira na nota")
-            contrib = 0.0
+                           "de PIS/COFINS/CSLL itemizados - usada só a combinada, PIS/COFINS/CSLL "
+                           "desconsiderados para não duplicar; confira na nota")
+            pis = cofins = csll = 0.0
         base = v.get('base_calculo')
         aliquota = v.get('aliquota')
         iss = v.get('issqn')
@@ -19476,6 +19479,19 @@ class SPPdfExtractor:
                 # Tem precedência sobre `m_federais`: neste modelo a linha
                 # sintética do recorte antigo rotula INSS como IRRF.
                 inss, ir, cofins, pis, csll = ret_previdenciaria
+                # "Contribuições Sociais - Retidas" com a descrição "3 -
+                # PIS/COFINS/CSLL Retidos" = retenção PCC COMBINADA: as caixas
+                # COFINS/PIS/PASEP ao lado são desconsideradas (decisão do
+                # usuário 2026-12-16 - nunca somadas à combinada nem emitidas
+                # em paralelo). Achado real: APROAR nº 00000229, PIS 258,89 +
+                # COFINS 1.194,87 + "CSLL" 1.852,05 (= 4,65% inteiro) saíam
+                # juntos e o líquido calculado (35.925,75) divergia do impresso
+                # na discriminação (37.379,51 = serviço - IRRF - combinada).
+                # Sem essa descrição a linha é só a CSLL e PIS/COFINS são
+                # retenções de verdade (APROAR nº 00000228: descrição "-",
+                # CSLL 413,26 + PIS 268,62 + COFINS 1.239,78) - não muda.
+                if csll > 0 and self._SP2_PCC_COMBINADA.search(t):
+                    cofins = pis = 0.0
                 liquido = round(val_serv - inss - ir - csll - cofins - pis, 2)
                 pcc_combinada = self._sp2_pcc_combinada(t, val_serv, inss, ir, csll)
                 if pcc_combinada is not None:
@@ -21230,6 +21246,11 @@ class SPPdfExtractor:
             # Captura 'Contribuições Sociais - Retidas' do DANFSe (Geralmente PIS/COFINS/CSLL juntos)
             m_soc = re.search(r'Contribui[çc][õo]es\s+Sociais\s*[-–]\s*Retidas\s*[\n\r\s]*R?\$?\s*([\d\.,]+)', t, re.IGNORECASE)
             if m_soc: csll = self._parse_valor(m_soc.group(1))
+            # Combinada declarada ("PIS/COFINS/CSLL Retidos") = único valor
+            # de PCC: PIS/COFINS lidos ao lado são desconsiderados (decisão do
+            # usuário 2026-12-16). Sem a descrição, a linha pode ser só a CSLL.
+            if csll > 0 and re.search(r'PIS\s*/\s*COFINS\s*/\s*CSLL\s+Retid', t, re.IGNORECASE):
+                pis = cofins = 0.0
         else:
             csll = self._parse_valor(m_csll.group(1))
         
