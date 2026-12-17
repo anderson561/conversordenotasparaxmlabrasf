@@ -85,3 +85,20 @@ def test_sem_rotulo_sociais_nem_apuracao_propria_nao_muda(tmp_path):
     texto = re.sub(r'- Os valores de PIS/COFINS referem-se[^\n]*', '', texto)
     v = _valores(tmp_path, texto)
     assert (v.valor_pis, v.valor_cofins, v.valor_csll) == (71.50, 330.00, 511.50)
+
+
+def test_liquido_com_iss_retido_tambem_desconsidera_pis_cofins(tmp_path):
+    """Mesma grade com o ISS (550,00) retido: líquido impresso 11.000 - 165 -
+    511,50 - 550 = 9.773,50. Antes a conferência ignorava o ISS retido e a
+    nota ficava de fora (PIS/COFINS emitidos em paralelo)."""
+    texto = OCR_1884.replace("511,50 0,00 10.323,50", "511,50 0,00 9.773,50")
+    v = _valores(tmp_path, texto)
+    assert (v.valor_pis, v.valor_cofins, v.valor_csll) == (0.0, 0.0, 511.50)
+
+
+def test_iss_retido_e_pis_cofins_retidos_de_verdade_nao_sao_zerados(tmp_path):
+    """Líquido que só fecha descontando ISS E PIS/COFINS (11.000 - 165 -
+    511,50 - 550 - 71,50 - 330 = 9.372,00): PIS/COFINS ficam."""
+    texto = OCR_1884.replace("511,50 0,00 10.323,50", "511,50 0,00 9.372,00")
+    v = _valores(tmp_path, texto)
+    assert (v.valor_pis, v.valor_cofins, v.valor_csll) == (71.50, 330.00, 511.50)
