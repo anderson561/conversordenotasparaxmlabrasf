@@ -40,6 +40,7 @@ from . import fortaleza_nfse_escaneada as _fort_esc
 from . import campinas_novanfse as _campinas_nova
 from . import eldorado_do_sul_nfse as _eldorado
 from . import raizen_nfse as _raizen
+from . import juazeiro_nfse as _juazeiro
 from . import danfse_rotulos_imagem as _danfse_rot
 from . import danfse_v2_fortaleza as _dfz
 from . import danfse_v2_grade_por_linha as _dfgr
@@ -231,6 +232,7 @@ LAYOUT_FATURA_LOCACAO_EQUIPAMENTOS = 'fatura_locacao_equipamentos'  # Impresso "
 _LAYOUTS_NOTA_LOCACAO = (LAYOUT_NOTA_LOCACAO, LAYOUT_NOTA_DEBITO_LOCACAO, LAYOUT_FATURA_LOCACAO_PERIODO, LAYOUT_FATURA_LOCACAO_EQUIPAMENTOS)
 LAYOUT_ELDORADO_DO_SUL = 'eldorado_do_sul_rs'  # Município de Eldorado do Sul/RS, portal municipal govbr.cloud ("nfseeldoradodosul.govbr.cloud/nfse.portal"), título "Nota Fiscal de Serviços Eletrônica (DANFSE)" - NÃO é a DANFSe Nacional nem NF-e. Achado real 2026-11-19: DELL_NF2955797.pdf (DELL COMPUTADORES DO BRASIL LTDA -> NAUTICA INDUSTRIA E COMERCIO DE MOVEIS E SERVICOS LTDA, nota 202600002955797, R$ 151,52, ISS 2% não retido), PDF SEM camada de texto (OCR). Antes: LAYOUT_GENERICO -> "Layout não reconhecido" -> nenhum XML. Nota montada inteira por `eldorado_do_sul_nfse.py` (texto de página inteira + recortes dedicados do cabeçalho/emissão/CNPJ e e-mail do tomador; número e código verificador conferidos com o texto do código de barras = número + código + CNPJ do prestador)
 LAYOUT_RAIZEN = 'raizen_sp'  # NFS-e de São Paulo/SP REPRODUZIDA pela Raízen ("Essa é uma nota gerada pela RAÍZEN a partir dos dados disponibilizados no site da prefeitura"; logo "raízen power"; cartões Número da Nota / Referência / Vencimento / Valor Líquido a pagar; TOMADOR | PRESTADOR lado a lado; RESUMO FINANCEIRO | OUTRAS INFORMAÇÕES; DADOS BANCÁRIOS; CONSULTA DA NOTA) - NÃO é o espelho da Prefeitura de SP (LAYOUT_SAO_PAULO). PDF DIGITAL. Achado real 2026-12-15: `RAIZEN 11-2026.pdf`, nota 4431, RAIZEN COMERCIALIZADORA DE ENERGIA LTDA -> GUARAJUBA MALLS S/A (Camaçari/BA), R$ 2.000,93, ISS 5% não retido, PIS/COFINS/CSLL/IRRF retidos em separado (antes: LAYOUT_GENERICO -> "Layout não reconhecido" -> "parece ser baseado em imagem/scan"). O texto corrido vem com as colunas intercaladas: nota montada inteira por `raizen_nfse.py` a partir de segmentos posicionados (LTChar). Detecção pela frase de reprodução da Raízen + título da NFS-e, ANTES de São Paulo/Camaçari (o texto cita os dois municípios). Referência impressa ("outubro/2026") = competência; os rótulos "PIS/COFINS/CSLL/IRRF Retido" são retenções (a frase padrão SP "(3) ... valores totais sobre a operação" não as zera aqui)
+LAYOUT_JUAZEIRO = 'juazeiro_ba'  # Município de Juazeiro/BA, plataforma WebISS (juazeiroba.webiss.com.br), template pós-reforma "NOTA FISCAL DE SERVIÇOS ELETRÔNICA - NFS-e" (caixa Nota <ano+mês>/<sequencial>/Código Verificação; grade VALORES em 2 linhas: ISS em cima, IBS/CBS + Valor Líquido/Valor Total embaixo). Achado real 2026-12-17: nota 2026100001032 (EC5L-NDKK), POLIMIX CONCRETO LTDA -> DELTALINE SERVICOS LTDA, R$ 9.120,00, ISS 5% não retido, item 07.02. Camada de texto só em CID -> OCR. Antes caía na DANFSe Nacional (pela "Chave de Acesso da NFS-e Nacional" impressa) com a grade deslocada (B.C. do IBS/CBS 8.664,00 como valor dos serviços/líquido). Detecção estreita (cabeçalho MUNICÍPIO DE JUAZEIRO + título + marca da prefeitura) ANTES da DANFSe/fallbacks; nota montada inteira por `juazeiro_nfse.py` (texto de página inteira + recortes do cabeçalho/faixa/coluna da Inscrição Municipal; número conferido com a chave de acesso)
 
 # Marcas do template da PRÓPRIA Prefeitura de Lauro de Freitas/BA (cabeçalho
 # "MUNICIPIO DE LAURO DE FREITAS / Secretaria da Fazenda / Coordenação
@@ -321,6 +323,9 @@ class SPPdfExtractor:
 
     # Padrão de exclusão (páginas de lixo que acompanham a nota/comprovantes bancários)
     TRASH_PATTERN = r'Recibo\s+de\s+Transfer[êe]ncia|Comprovante\s+de\s+Transa[cç][aã]o\s+Banc[aá]ria|Fatura\s+-\s+C[aâ]mara\s+de\s+Dirigentes\s+Lojistas'
+    # RPS impresso pelo ERP do prestador (ver descarte em `parse_multiple`).
+    RPS_TITULO_PATTERN = r'RECIBO\s+PROVIS[ÓO]RIO\s+DE\s+SERVI[ÇC]OS'
+    RPS_PROVISORIO_PATTERN = r'Este\s+RPS\s+[ée]\s+emitido\s+em\s+car[áa]ter\s+provis[óo]rio'
 
     # Marcas de CANCELAMENTO/desistência impressas na própria nota — não é
     # específico de nenhum layout (achado real, nota nº 20261893, Lauro de
@@ -900,6 +905,11 @@ class SPPdfExtractor:
         # "São Paulo - SP" e "Camaçari - BA". Ver LAYOUT_RAIZEN.
         if _raizen.eh_raizen(t):
             return LAYOUT_RAIZEN
+        # Juazeiro/BA (WebISS): cabeçalho do município + título + marca da
+        # prefeitura (`juazeiro_nfse.eh_template`). Imprime "Chave de Acesso
+        # da NFS-e Nacional" e casaria o fallback da DANFSe. Ver LAYOUT_JUAZEIRO.
+        if _juazeiro.eh_template(t):
+            return LAYOUT_JUAZEIRO
         # Impresso "NOTA DE LOCAÇÃO" (locação de bem móvel, não é NFS-e) logo
         # depois de Saubara e antes de qualquer fallback municipal/de cidade
         # solta: o texto cita "SIMOES FILHO"/"Município" do destinatário e o
@@ -1497,6 +1507,11 @@ class SPPdfExtractor:
         # "São Paulo - SP" e "Camaçari - BA". Ver LAYOUT_RAIZEN.
         if _raizen.eh_raizen(t):
             return LAYOUT_RAIZEN
+        # Juazeiro/BA (WebISS): cabeçalho do município + título + marca da
+        # prefeitura (`juazeiro_nfse.eh_template`). Imprime "Chave de Acesso
+        # da NFS-e Nacional" e casaria o fallback da DANFSe. Ver LAYOUT_JUAZEIRO.
+        if _juazeiro.eh_template(t):
+            return LAYOUT_JUAZEIRO
         # Impresso "NOTA DE LOCAÇÃO" (locação de bem móvel, não é NFS-e) logo
         # depois de Saubara e antes de qualquer fallback municipal/de cidade
         # solta: o texto cita "SIMOES FILHO"/"Município" do destinatário e o
@@ -28063,6 +28078,56 @@ class SPPdfExtractor:
         print(f"[*] PDF '{self.pdf_path}' sem texto detectado. Iniciando extração via OCR (Tesseract)...")
         return "\n\x0c\n".join(self._ocr_page(i) for i in range(n_pages))
 
+    def _parse_juazeiro(self) -> Nfse:
+        """NFS-e de Juazeiro/BA (LAYOUT_JUAZEIRO). Campos, conferências e
+        avisos vêm de `juazeiro_nfse.extrair`, sobre o texto da página e os
+        recortes de OCR dedicados (`juazeiro_nfse.ler_recortes`)."""
+        recortes = _juazeiro.ler_recortes(self.pdf_path, (getattr(self, '_pagina_hint', None) or 1) - 1)
+        nota = _juazeiro.extrair(
+            self.raw_text, recortes,
+            lambda nome, uf: _ibge_resolver.extract_and_validate(nome, uf, city_hint=nome))
+        avisos = list(nota.avisos)
+        self._data_emissao_fallback = nota.data_emissao_fallback
+        # "Município de Prestação do Serviço" diferente do município do
+        # prestador vira o município de incidência do XML.
+        override = None
+        if nota.municipio_prestacao:
+            nome, uf = nota.municipio_prestacao
+            cod = _juazeiro.COD_IBGE_JUAZEIRO if (nome.strip().lower(), uf) == ('juazeiro', 'BA') \
+                else _ibge_resolver.extract_and_validate(nome, uf, city_hint=nome)
+            if cod != nota.prestador.endereco.codigo_municipio:
+                override = cod
+                aviso = _ibge_resolver.aviso_fallback_capital(nome, uf, cod, 'incidência')
+                if aviso and aviso not in avisos:
+                    avisos.append(aviso)
+        for papel, ent in (('prestador', nota.prestador), ('tomador', nota.tomador)):
+            end = ent.endereco
+            aviso = _ibge_resolver.aviso_fallback_capital(end.municipio, end.uf, end.codigo_municipio, papel)
+            if aviso and aviso not in avisos:
+                avisos.append(aviso)
+        if re.search(self.NOTA_CANCELADA_PATTERN, self.raw_text, re.IGNORECASE | re.MULTILINE):
+            avisos.append(
+                "Documento traz indicação de CANCELAMENTO/desistência do serviço - valores "
+                "extraídos normalmente da nota, mas confira se ela deve mesmo ser escriturada "
+                "antes de importar no sistema contábil")
+        return Nfse(
+            numero=nota.numero,
+            codigo_verificacao=nota.codigo_verificacao,
+            data_emissao=nota.data_emissao,
+            competencia=nota.competencia,
+            prestador=nota.prestador,
+            tomador=nota.tomador,
+            intermediario=None,
+            discriminacao=nota.discriminacao,
+            servico_codigo=nota.servico_codigo,
+            codigo_cnae=nota.codigo_cnae,
+            valores=nota.valores,
+            optante_simples_nacional=nota.optante_simples,
+            incentivador_cultural=nota.incentivador_cultural,
+            avisos=avisos,
+            municipio_incidencia_override=override,
+        )
+
     def _parse_raizen(self) -> Nfse:
         """NFS-e de SP reproduzida pela Raízen (LAYOUT_RAIZEN). Campos lidos
         por `raizen_nfse.extrair` a partir dos segmentos POSICIONADOS da
@@ -28182,6 +28247,8 @@ class SPPdfExtractor:
         LAYOUT_ELDORADO_DO_SUL: ((None, '_parse_eldorado_do_sul'),),
         # NFS-e de SP reproduzida pela Raízen - `raizen_nfse.py`.
         LAYOUT_RAIZEN: ((None, '_parse_raizen'),),
+        # Juazeiro/BA (WebISS) - `juazeiro_nfse.py`.
+        LAYOUT_JUAZEIRO: ((None, '_parse_juazeiro'),),
     }
 
     def _rotas_aplicaveis(self) -> Iterator[Callable[[], Optional[Union[Nfse, NfeProduto, CteOS]]]]:
@@ -31322,6 +31389,17 @@ class SPPdfExtractor:
                 page = self._resgate_barreiras_ocr_terceiros(idx - 1, page)
                 pages[idx - 1] = page
             if layout == LAYOUT_GENERICO and len(page.strip()) > 50:
+                # RPS (Recibo Provisório de Serviços) anexado à NFS-e: não é
+                # documento fiscal e já não gerava nota (layout não
+                # reconhecido) - só o motivo do descarte fica explícito.
+                # Exige o título E a frase de caráter provisório, e só vale
+                # para página que já seria descartada (achado real: pág. 2 de
+                # "2026.11.30 - NFS 1032 - POLIMIX CONCRETO LTDA.pdf").
+                if re.search(self.RPS_TITULO_PATTERN, page, re.IGNORECASE) \
+                        and re.search(self.RPS_PROVISORIO_PATTERN, page, re.IGNORECASE):
+                    print(f"[AVISO] Página {idx} descartada: RPS (Recibo Provisório de Serviços), não é NFS-e.")
+                    self.invalid_pages.append({"page": idx, "reason": "RPS (Recibo Provisório de Serviços) - não é NFS-e"})
+                    continue
                 self.invalid_pages.append({"page": idx, "reason": "Layout não reconhecido"})
                 continue
             if len(page.strip()) > 50:
