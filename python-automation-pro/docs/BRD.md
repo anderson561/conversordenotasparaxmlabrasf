@@ -49,7 +49,7 @@ Sem o conversor, cada nota precisa ser **digitada manualmente** no Domínio (nú
 - PDFs protegidos por senha de abertura.
 - Lote de PDFs, PDFs com várias notas e seleção de páginas.
 - Geração de XML ABRASF de **contrato de locação** a partir de dados digitados (sem PDF).
-- 74 layouts reconhecidos na v1.10.0 (ver [FRD §3](FRD.md#3-catálogo-de-layouts-75)).
+- 74 layouts reconhecidos na v1.10.0 (ver [FRD §3](FRD.md#3-catálogo-de-layouts-76)).
 - Interface gráfica (Windows) e linha de comando; atualização automática da GUI.
 
 ### 3.2 Fora do escopo

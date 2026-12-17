@@ -22,7 +22,7 @@ Especificar os requisitos de software do conversor na versão v1.10.0: interface
 
 ### 1.2 Escopo do produto
 
-Aplicação desktop Windows (GUI Flet + CLI) que lê PDFs de documentos fiscais, identifica o layout entre 75 reconhecidos e gera XML ABRASF 2.01 (serviço), NF-e 4.00 (produto) ou CT-e OS 4.00 (transporte) para importação no sistema contábil Domínio. Escopo de negócio: [BRD §3](BRD.md#3-escopo).
+Aplicação desktop Windows (GUI Flet + CLI) que lê PDFs de documentos fiscais, identifica o layout entre 76 reconhecidos e gera XML ABRASF 2.01 (serviço), NF-e 4.00 (produto) ou CT-e OS 4.00 (transporte) para importação no sistema contábil Domínio. Escopo de negócio: [BRD §3](BRD.md#3-escopo).
 
 ### 1.3 Definições e siglas
 
