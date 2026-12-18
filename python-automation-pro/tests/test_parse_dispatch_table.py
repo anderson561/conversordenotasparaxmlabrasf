@@ -21,6 +21,7 @@ ROTAS_ESPERADAS = {
     pe.LAYOUT_DACTE_OS: '_parse_dacte_os',
     pe.LAYOUT_ELDORADO_DO_SUL: '_parse_eldorado_do_sul',
     pe.LAYOUT_RAIZEN: '_parse_raizen',
+    pe.LAYOUT_JUAZEIRO: '_parse_juazeiro',
 }
 COM_GATE = {pe.LAYOUT_CAMPINAS, pe.LAYOUT_FORTALEZA}
 

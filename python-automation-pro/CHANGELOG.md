@@ -13,6 +13,11 @@ sessão, de todos os layouts/fixes entregues está em
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Novo layout `juazeiro_ba` — NFS-e de Juazeiro/BA (plataforma WebISS)** (`2026.11.30 - NFS 1032 - POLIMIX CONCRETO LTDA.pdf`, nota 2026100001032, POLIMIX CONCRETO LTDA 29.067.113/0359-09 → DELTALINE SERVICOS LTDA 01.813.680/0001-25, R$ 9.120,00). A camada de texto é só CID e o OCR da página caía na DANFSe Nacional (pela "Chave de Acesso" impressa), com a grade de valores deslocada: **Valor Líquido saía R$ 8.664,00 (a B.C. do IBS/CBS) em vez de R$ 9.120,00**, ValorServicos/BaseCalculo 8.664,00, ValorIss 9.120,00, alíquota 0, item 03115, CNAE zerado, município Salvador e a chave de acesso como código de verificação. Agora: ValorServicos/BaseCalculo/ValorLiquidoNfse 9.120,00, alíquota 5%, ValorIss 456,00 não retido, item 0702, CNAE 4399199, código de verificação EC5L-NDKK, IM do prestador 9000070001, município 2918407 (Juazeiro/BA). PIS/COFINS "Próprio" não entram como retenção. Parser em `juazeiro_nfse.py` com recortes de OCR do cabeçalho, da faixa de emissão e da coluna da Inscrição Municipal; número conferido com a chave de acesso; o que não conferir vira sentinela + aviso.
+- **Página de RPS (Recibo Provisório de Serviços) descartada com motivo explícito** — a pág. 2 do mesmo PDF (RPS da Polimix) já não gerava nota; agora `invalid_pages` registra "RPS (Recibo Provisório de Serviços) - não é NFS-e" e o console avisa. Exige o título e a frase "Este RPS é emitido em caráter provisório", só em página que já seria descartada.
+
 ### Corrigido
 
 - **Retenção COMBINADA de "Contribuições Sociais Retidas" é o único valor de PCC — PIS/COFINS impressos ao lado são desconsiderados** (decisão do usuário 2026-12-16; achado real: APROAR PLANEJAMENTO PATRIMONIAL LTDA nº 00000229, São Paulo/SP escaneada, `Notas/122026/APROAR NF 229  07 DEZ042.pdf`). A nota imprime "Contribuições Sociais - Retidas" R$ 1.852,05 com a descrição "3 - PIS/COFINS/CSLL Retidos" (4,65% inteiro) e as caixas COFINS 1.194,87 / PIS/PASEP 258,89 ("valores totais sobre a operação"). Antes saía PIS 258,89 + COFINS 1.194,87 + CSLL 1.852,05 — dupla contagem do PCC — e o líquido calculado (35.925,75) divergia do impresso na discriminação (37.379,51). Agora:

@@ -205,7 +205,7 @@ Padrão de testes:
 | Integração | Pull Request para `main` e merge; release a partir de `main`. |
 | Versionamento | SemVer; tag `vX.Y.Z` = `APP_VERSION`. |
 | Docs gate (no mesmo commit/PR) | Suíte verde; `CHANGELOG.md` (Keep a Changelog, `## [Não lançado]`); `DOCUMENTACAO_CONVERSAO.md` quando o comportamento de um layout muda; `README.md` com nova entrada no rodapé em cascata (sempre) e contadores de layouts quando aplicável. |
-| Contagem de layouts | Derivada: constantes `LAYOUT_*` (78) − 4 (3 fora da contagem + genérico) = 74 específicos; total = 75. README e `DOCUMENTACAO_CONVERSAO.md` mudam juntos. |
+| Contagem de layouts | Derivada: constantes `LAYOUT_*` (79) − 4 (3 fora da contagem + genérico) = 75 específicos; total = 76. README e `DOCUMENTACAO_CONVERSAO.md` mudam juntos. |
 | Novo layout | Constante `LAYOUT_*`; marca em `_detect_layout` **e** `_detect_layout_page`; ramos `_extrair_*`; `IBGEResolver.KNOWN_CITIES`; teste com texto real. |
 
 ## 10. Limitações conhecidas e débitos técnicos

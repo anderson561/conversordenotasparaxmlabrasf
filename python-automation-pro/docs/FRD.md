@@ -49,7 +49,7 @@ Prioridade: **M** = obrigatório (já entregue e coberto); **D** = desejável. T
 
 | ID | Requisito | Prior. | Critérios de aceitação |
 | --- | --- | --- | --- |
-| RF-011 | Identificar automaticamente o layout do documento (`_detect_layout`) e de cada página (`_detect_layout_page`). | M | Os 75 layouts da §3 reconhecidos pelo texto real (digital e/ou OCR) dos casos que os originaram. |
+| RF-011 | Identificar automaticamente o layout do documento (`_detect_layout`) e de cada página (`_detect_layout_page`). | M | Os 76 layouts da §3 reconhecidos pelo texto real (digital e/ou OCR) dos casos que os originaram. |
 | RF-012 | Detectar DANFE (NF-e Modelo 55) e DACTE OS (CT-e Modelo 67) estruturalmente, antes de qualquer layout de NFS-e. | M | DANFE: "DANFE" + "Documento Auxiliar da Nota Fiscal Eletrônica" + "0-ENTRADA/1-SAÍDA", independente do emitente. |
 | RF-013 | Discriminar variantes digital × escaneada do mesmo município quando há layouts dedicados. | M | Ex.: Camaçari CPqD digital → `camacari_cpqd`; escaneada → `camacari_ba_scan_v3` (superset de `camacari_ba_scan`). |
 | RF-014 | Aplicar o layout genérico quando nenhum específico casa. | M | Documento não catalogado produz XML com o que for extraível e avisos para o que não for. |
@@ -146,15 +146,15 @@ Prioridade: **M** = obrigatório (já entregue e coberto); **D** = desejável. T
 | RF-094 | Troca resiliente e falha visível. | Até 10 tentativas espaçadas de 2 s; falha gravada em log temporário e exibida na abertura seguinte; pasta anterior restaurada em caso de falha (onedir). |
 | RF-095 | Não atualizar quando executado a partir do código-fonte. | Fluxo abortado com aviso. |
 
-## 3. Catálogo de layouts (75)
+## 3. Catálogo de layouts (76)
 
-Contagem derivada das constantes `LAYOUT_*` de `src/extractors/pdf_extractor.py` (78) menos as 3 que não contam como layout de serviço numerado: `camacari_ba_scan_v3` (superset interno do Camaçari escaneado), `danfe_produto` (NF-e Modelo 55) e `dacte_os` (CT-e OS Modelo 67) — estes dois têm seção própria (§4). Descrições genéricas; o detalhe de cada layout está em [`DOCUMENTACAO_CONVERSAO.md`](../DOCUMENTACAO_CONVERSAO.md).
+Contagem derivada das constantes `LAYOUT_*` de `src/extractors/pdf_extractor.py` (79) menos as 3 que não contam como layout de serviço numerado: `camacari_ba_scan_v3` (superset interno do Camaçari escaneado), `danfe_produto` (NF-e Modelo 55) e `dacte_os` (CT-e OS Modelo 67) — estes dois têm seção própria (§4). Descrições genéricas; o detalhe de cada layout está em [`DOCUMENTACAO_CONVERSAO.md`](../DOCUMENTACAO_CONVERSAO.md).
 
-### 3.1 NFS-e de prefeituras (38)
+### 3.1 NFS-e de prefeituras (39)
 
 | UF | Layouts (`id`) | Qtde |
 | --- | --- | --- |
-| BA | `barreiras_ba`, `camacari_cpqd`, `camacari_ba_scan`, `camacari_ba_avulsa`, `camacari_sisloc`, `camacari_gestaoclick`, `salvador_ba`, `feira_de_santana`, `feira_de_santana_nfse_nacional`, `simoes_filho_ba`, `lauro_de_freitas_ba`, `iacu_nfse`, `brotas_macaubas_ba`, `mata_sao_joao_ba`, `monte_santo_ba`, `saubara_ba`, `saubara_ba_2` | 17 |
+| BA | `barreiras_ba`, `camacari_cpqd`, `camacari_ba_scan`, `camacari_ba_avulsa`, `camacari_sisloc`, `camacari_gestaoclick`, `salvador_ba`, `feira_de_santana`, `feira_de_santana_nfse_nacional`, `simoes_filho_ba`, `lauro_de_freitas_ba`, `iacu_nfse`, `brotas_macaubas_ba`, `mata_sao_joao_ba`, `monte_santo_ba`, `saubara_ba`, `saubara_ba_2`, `juazeiro_ba` | 18 |
 | SP | `sao_paulo_sp`, `sao_paulo_sp_scan`, `guarulhos_sp`, `santos_sp`, `vinhedo_sp`, `barueri_sp`, `osasco_nfse`, `ribeirao_preto_sp`, `ribeirao_pires_sp`, `campinas_sp` | 10 |
 | SC | `joinville_sc`, `sao_jose_sc` | 2 |
 | MT | `cuiaba_issnet` | 1 |
@@ -209,7 +209,7 @@ Contagem derivada das constantes `LAYOUT_*` de `src/extractors/pdf_extractor.py`
 | --- | --- |
 | `generico` | Qualquer documento não reconhecido |
 
-**Total: 38 + 2 + 8 + 19 + 7 + 1 = 75.**
+**Total: 39 + 2 + 8 + 19 + 7 + 1 = 76.**
 
 ## 4. Documentos ICMS (fora da contagem de layouts)
 
