@@ -227,12 +227,16 @@ def test_deteccao_sp_digital_com_tomador_de_feira_nao_muda():
 
 
 def test_sem_eco_csrf_na_discriminacao_segue_o_caminho_antigo(monkeypatch):
-    # Retenção combinada não confirmada pelo prestador: grade como antes.
+    # Retenção combinada não confirmada pelo prestador: grade como antes,
+    # MAS a linha "Contribuições Sociais - Retidas" declarada "3 -
+    # PIS/COFINS/CSLL Retidos" é o único PCC da nota (decisão do usuário
+    # 2026-12-16): as caixas PIS/COFINS não saem mais em paralelo à combinada
+    # (antes: 112,94 / 521,30 ao lado dos 808,00 - dupla contagem).
     texto = OCR_1122.replace("CSRF", "XXXX")
     nfse, _ = _parse_ocr(monkeypatch, texto)
     v = nfse.valores
     assert v.valor_contribuicoes_sociais_retidas == 0.0
-    assert (v.valor_pis, v.valor_cofins, v.valor_csll, v.valor_ir) == (112.94, 521.3, 808.0, 260.25)
+    assert (v.valor_pis, v.valor_cofins, v.valor_csll, v.valor_ir) == (0.0, 0.0, 808.0, 260.25)
 
 
 def test_total_legivel_zero_nao_usa_releitura_tolerante(monkeypatch):

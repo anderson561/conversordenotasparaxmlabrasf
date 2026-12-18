@@ -90,13 +90,15 @@ def _nfse_sintetica(**valores):
                 discriminacao="d", servico_codigo="1701", valores=Valores(**base))
 
 
-def test_conjunto_com_pis_cofins_csll_separados_nao_muda():
-    """Fora do escopo: nota que já traz PIS/COFINS/CSLL abertos segue como era
-    (PCC combinada, se houver, continua em OutrasRetencoes)."""
+def test_conjunto_pis_cofins_csll_ao_lado_da_combinada_sao_desconsiderados():
+    """Decisão do usuário 2026-12-16: com PCC combinada > 0, PIS/COFINS/CSLL
+    lidos ao lado são desconsiderados - ValorCsll = só a combinada (antes:
+    6,50 / 30,00 / 10,00 e a combinada em OutrasRetencoes, que o Domínio não
+    lê). Ver tests/test_pcc_combinada_desconsidera_pis_cofins.py."""
     val = _valores_conjunto(_nfse_sintetica(valor_pis=6.5, valor_cofins=30.0, valor_csll=10.0,
                                             valor_contribuicoes_sociais_retidas=5.0))
     assert (val['ValorPis'], val['ValorCofins'], val['ValorCsll'], val['OutrasRetencoes']) == (
-        "6,50", "30,00", "10,00", "5,00")
+        "0,00", "0,00", "5,00", "0,00")
 
 
 def test_conjunto_sem_pcc_combinada_nao_muda():

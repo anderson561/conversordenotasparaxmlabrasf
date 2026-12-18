@@ -3280,10 +3280,13 @@ class SPPdfExtractor:
         outras = v.get('outras_retencoes', 0.0)
         contrib = v.get('contribuicoes_sociais_retidas', 0.0)
         if contrib and (pis or cofins or csll):
+            # Decisão do usuário (2026-12-16): a combinada é o ÚNICO valor de
+            # PCC - PIS/COFINS/CSLL itemizados ao lado são desconsiderados
+            # (antes era o contrário: a combinada é que era descartada).
             self._rp_aviso(f"\"Contribuições Sociais - Retidas\" (R$ {_br(contrib)}) impressas junto "
-                           "de PIS/COFINS/CSLL retidos itemizados - não somadas para não duplicar; "
-                           "confira na nota")
-            contrib = 0.0
+                           "de PIS/COFINS/CSLL itemizados - usada só a combinada, PIS/COFINS/CSLL "
+                           "desconsiderados para não duplicar; confira na nota")
+            pis = cofins = csll = 0.0
         base = v.get('base_calculo')
         aliquota = v.get('aliquota')
         iss = v.get('issqn')
@@ -11342,16 +11345,36 @@ class SPPdfExtractor:
                 "Base de Cálculo ISS/ISS/ISS Retido impressos como \"*****\" (ME/EPP optante do "
                 "Simples) e Alíquota cortada pela borda da foto - mantidos zerados por não "
                 "haver valor legível para extrair")
-        self._feira_nac_aviso(
-            "Deduções e retenções federais (INSS/IR/PIS/COFINS/CSLL/Outras) não são lidas "
-            "neste template fotografado - mantidas zeradas (impressas 0,00 nesta nota)")
+        if _feira_nac.scan_sem_corte(marc):
+            # Scan íntegro cujas grades não fecharam na votação (achado real
+            # 2026-12-17, INFRATECH nº 2026000001150/1151: IR 23,32 e
+            # PIS/COFINS/CSLL Retido 72,31 impressos, Valor Líquido lido
+            # "1.881,62" em vez de 1.381,62) - as retenções NÃO são 0,00
+            # impressas: sentinela + aviso, sem afirmar o contrário.
+            self._feira_nac_aviso(
+                "Grades TRIBUTOS FEDERAIS / VALORES sem leitura confirmada (votação + conferência "
+                "Serviços - retenções = Líquido): retenções federais (INSS/IR/PIS/COFINS/CSLL/Outras) "
+                "mantidas zeradas - confira no original")
+        else:
+            self._feira_nac_aviso(
+                "Deduções e retenções federais (INSS/IR/PIS/COFINS/CSLL/Outras) não são lidas "
+                "neste template fotografado - mantidas zeradas (impressas 0,00 nesta nota)")
+        # "O valor do ISSQN desta NFS-e foi retido pelo Tomador do Serviço"
+        # (OUTRAS INFORMAÇÕES) é impresso pelo próprio template: o ISS é
+        # retido mesmo quando o valor não foi lido (antes saía "2 - não
+        # retido" calado). Valor ilegível -> 0,00 (sentinela) + aviso.
+        iss_retido = bool(re.search(r'NFS-?e\s+foi\s+retido\s+pelo\s+Tomador', t, re.IGNORECASE))
+        if iss_retido and not iss:
+            self._feira_nac_aviso(
+                "ISS retido pelo Tomador (impresso em OUTRAS INFORMAÇÕES), mas o valor do ISS "
+                "retido não foi lido - mantido zerado; confira no original")
         return Valores(
             valor_servicos=servicos,
             base_calculo=0.0,
             aliquota=0.0,
             valor_iss=iss,
-            iss_retido=False,
-            valor_iss_retido=0.0,
+            iss_retido=iss_retido,
+            valor_iss_retido=iss if iss_retido else 0.0,
             valor_liquido_nfse=liquido,
         )
 
@@ -18093,6 +18116,9 @@ class SPPdfExtractor:
                 valor_csll=valor_csll,
                 iss_retido=iss_retido,
                 valor_iss=valor_iss,
+                # "1 - Sim": o V. do ISS impresso é o retido (o Conjunto de
+                # Dados só lança ISS retido com ValorIssRetido > 0).
+                valor_iss_retido=valor_iss if iss_retido else 0.0,
                 base_calculo=base_calculo,
                 aliquota=aliquota,
                 valor_liquido_nfse=valor_liquido,
@@ -18162,6 +18188,9 @@ class SPPdfExtractor:
                 valor_csll=valor_csll,
                 iss_retido=iss_retido,
                 valor_iss=valor_iss,
+                # "1 - Sim": o V. do ISS impresso é o retido (o Conjunto de
+                # Dados só lança ISS retido com ValorIssRetido > 0).
+                valor_iss_retido=valor_iss if iss_retido else 0.0,
                 base_calculo=base_calculo,
                 aliquota=aliquota,
                 valor_liquido_nfse=valor_liquido,
@@ -18592,13 +18621,31 @@ class SPPdfExtractor:
                 m_liq_bloco = re.search(
                     r'VALOR\s+L[IÍ]QUIDO([\s\S]{0,250}?)(?=Chave\s+de\s+acesso|$)',
                     t, re.IGNORECASE)
+                inss = ir = csll = cofins = pis = outras = 0.0
                 if m_liq_bloco:
                     nums_liq = re.findall(r'\d{1,3}(?:\.\d{3})*,\d{2}', m_liq_bloco.group(1))
                     if nums_liq:
                         liquido = self._parse_valor(nums_liq[-1])
+                    # "DEMONSTRATIVO DOS TRIBUTOS FEDERAIS": os valores de
+                    # INSS / IR / CSLL / COFINS / PIS / Desconto Condicional /
+                    # Outras Retenções saem em bloco logo depois do rótulo
+                    # "VALOR LÍQUIDO", antes do próprio líquido (achado real
+                    # 2026-12-17, nº 25, PROJECT OBRAS -> SAO PEDRO
+                    # CONSTRUTORA, R$ 10.982,00: INSS retido 1.208,02 era
+                    # perdido; líquido impresso 9.773,98 = 10.982,00 -
+                    # 1.208,02). Só aceito quando os 8 valores estão lá e
+                    # fecham a fórmula impressa na própria nota (Valor Líquido
+                    # = Serviço - INSS - IR - CSLL - Outras - COFINS - PIS -
+                    # Descontos); senão fica como antes (sem retenção).
+                    if len(nums_liq) == 8:
+                        v8 = [self._parse_valor(x) for x in nums_liq]
+                        if abs(val_serv - sum(v8[:7]) - v8[7]) <= 0.02 and not v8[5]:
+                            inss, ir, csll, cofins, pis, _, outras = v8[:7]
 
                 return Valores(
                     valor_servicos=val_serv,
+                    valor_inss=inss, valor_ir=ir, valor_csll=csll,
+                    valor_cofins=cofins, valor_pis=pis, outras_retencoes=outras,
                     base_calculo=base or val_serv,
                     aliquota=aliq,
                     valor_iss=iss,
@@ -18744,8 +18791,12 @@ class SPPdfExtractor:
             # TECNOLOGIA EM TRANSPORTES, escaneada): este gerador imprime
             # "Contribuição Previdenciária - Retido" (masculino) — o INSS de
             # R$ 61,14 caía em OutrasRetencoes em vez de ValorInss.
-            inss = _valor_apos_rotulo_grade_v2(r'Contribui[çc][ãa]o\s+Previdenci[áa]ria\s*-\s*Retid[ao]')
-            contrib_sociais = _valor_apos_rotulo_grade_v2(r'Contribui[çc][õo]es\s+Sociais\s*-\s*Retidas')
+            # Hífen do rótulo também como travessão "–"/"—" (achado real
+            # 2026-12-17, nº 197851/STARIAN SISTEMAS, Florianópolis/SC, PDF
+            # digital: "Contribuições Sociais – Retidas" R$ 20,32 = CSLL
+            # retida, perdida; o líquido impresso 1.980,93 só fecha com ela).
+            inss = _valor_apos_rotulo_grade_v2(r'Contribui[çc][ãa]o\s+Previdenci[áa]ria\s*[-–—]\s*Retid[ao]')
+            contrib_sociais = _valor_apos_rotulo_grade_v2(r'Contribui[çc][õo]es\s+Sociais\s*[-–—]\s*Retidas')
 
             # DANFSe v2.0 escaneada lida por linha da grade e reconstruída
             # pelas células (ver `danfse_v2_grade_por_linha`; achado real
@@ -18760,7 +18811,7 @@ class SPPdfExtractor:
                     r'Total\s+das\s+Reten[çc][õo]es\s*\(\s*ISSQN\s*/\s*Federais\s*\)')
                 iss_ret_v = iss if iss_retido else 0.0
                 if not contrib_sociais and total_ret:
-                    cand = _valor_apos_rotulo_grade_v2(r'Contribui[çc][õo]es\s+Sociais\s*-?(?:[ \t]*Retidas)?')
+                    cand = _valor_apos_rotulo_grade_v2(r'Contribui[çc][õo]es\s+Sociais\s*[-–—]?(?:[ \t]*Retidas)?')
                     if cand and abs(iss_ret_v + irrf + inss + cand - total_ret) <= 0.01:
                         contrib_sociais = cand
                 if not liquido_lido:
@@ -18923,12 +18974,12 @@ class SPPdfExtractor:
                 return self._parse_valor_tolerante(m_v.group(1)) if m_v else 0.0
 
             irrf = _valor_apos_rotulo_grade(r'\bIRRF\b')
-            inss = _valor_apos_rotulo_grade(r'Contribui[çc][ãa]o\s+Previdenci[áa]ria\s*-\s*Retida')
+            inss = _valor_apos_rotulo_grade(r'Contribui[çc][ãa]o\s+Previdenci[áa]ria\s*[-–—]\s*Retida')
             # "Contribuições Sociais - Retidas": valor COMBINADO de PIS+COFINS
             # +CSLL, sem abertura individual - não confundir com "PIS/COFINS -
             # Débito Apuração Própria" (rótulo diferente, mais abaixo na
             # mesma seção: é o débito próprio do prestador, não retenção).
-            contrib_sociais = _valor_apos_rotulo_grade(r'Contribui[çc][õo]es\s+Sociais\s*-\s*Retidas')
+            contrib_sociais = _valor_apos_rotulo_grade(r'Contribui[çc][õo]es\s+Sociais\s*[-–—]\s*Retidas')
 
             # WebISS (achado real: Aracaju/SE, nota 2026000000014, LY5T-1DG5):
             # mesma DANFSe Nacional, mas com vocabulário PRÓPRIO desta
@@ -19476,6 +19527,19 @@ class SPPdfExtractor:
                 # Tem precedência sobre `m_federais`: neste modelo a linha
                 # sintética do recorte antigo rotula INSS como IRRF.
                 inss, ir, cofins, pis, csll = ret_previdenciaria
+                # "Contribuições Sociais - Retidas" com a descrição "3 -
+                # PIS/COFINS/CSLL Retidos" = retenção PCC COMBINADA: as caixas
+                # COFINS/PIS/PASEP ao lado são desconsideradas (decisão do
+                # usuário 2026-12-16 - nunca somadas à combinada nem emitidas
+                # em paralelo). Achado real: APROAR nº 00000229, PIS 258,89 +
+                # COFINS 1.194,87 + "CSLL" 1.852,05 (= 4,65% inteiro) saíam
+                # juntos e o líquido calculado (35.925,75) divergia do impresso
+                # na discriminação (37.379,51 = serviço - IRRF - combinada).
+                # Sem essa descrição a linha é só a CSLL e PIS/COFINS são
+                # retenções de verdade (APROAR nº 00000228: descrição "-",
+                # CSLL 413,26 + PIS 268,62 + COFINS 1.239,78) - não muda.
+                if csll > 0 and self._SP2_PCC_COMBINADA.search(t):
+                    cofins = pis = 0.0
                 liquido = round(val_serv - inss - ir - csll - cofins - pis, 2)
                 pcc_combinada = self._sp2_pcc_combinada(t, val_serv, inss, ir, csll)
                 if pcc_combinada is not None:
@@ -19806,6 +19870,13 @@ class SPPdfExtractor:
                     iss_retido_ssa = True
                     self._salvador_aliquota_iss_zerada = False
 
+            # Conferido só aqui, com Valor dos Serviços e ISS já definitivos:
+            # o líquido impresso pode também descontar o ISS retido.
+            if m_grid and self._salvador_pis_cofins_fora_da_combinada(
+                    t, m_grid.group(0), val_serv, inss, pis, cofins, ir, csll, outras, liquido,
+                    iss=iss):
+                pis = cofins = 0.0
+
             return Valores(
                 valor_servicos=val_serv,
                 valor_deducoes=deducoes,
@@ -19885,7 +19956,30 @@ class SPPdfExtractor:
                 r'(?:R\$\s*)?([\d\.,]+)\s*(?:R\$\s*)?([\d\.,]+)\s*([\d\.,]+)\s*([\d\.,]+)\s*(Sim|N[ãa]o)',
                 t, re.IGNORECASE
             )
-            if m_row:
+            # NFTS com Deduções e Base de Cálculo EM BRANCO (achado real
+            # 2026-12-17, nº 20233636, CONSTRUNEPO PINTURAS -> SAO PEDRO
+            # CONSTRUTORA, R$ 19.644,38): só "5,00 982,22 Sim" depois dos
+            # rótulos. A regra acima, com `[\d.,]+` e `\s*`, retalhava esses
+            # dois números em quatro (Deduções 5, Base 982, Alíquota 0,02%,
+            # ISS retido 2,00 - o líquido impresso 18.662,16 não fechava).
+            # Aceita Alíquota/ISS só quando total × alíquota = ISS (valores
+            # LIDOS); sem dedução impressa, a Base é o próprio total.
+            m_row_sem_base = re.search(
+                r'Valor\s+Total\s+Dedu[çc][õo]es\s*\(R\$\)\s*Base\s+de\s+C[áa]lculo\s*\(R\$\)\s*'
+                r'Al[íi]quota\s*\(%\)\s*Valor\s+do\s+ISS\s*\(R\$\)\s*ISSQN\s+Retido\s*\(R\$\)\s*'
+                r'(\d{1,2},\d{2})\s+(\d{1,3}(?:\.\d{3})*,\d{2})\s+(Sim|N[ãa]o)\b',
+                t, re.IGNORECASE
+            )
+            m_total_sb = re.search(r'VALOR\s+TOTAL\s+DA\s+NOTA\s+FISCAL\s*:?\s*R\$\s*([\d\.,]+)', t, re.IGNORECASE)
+            total_sb = self._parse_valor(m_total_sb.group(1)) if m_total_sb else 0.0
+            if (m_row_sem_base and total_sb
+                    and abs(round(total_sb * self._parse_valor(m_row_sem_base.group(1)) / 100, 2)
+                            - self._parse_valor(m_row_sem_base.group(2))) <= 0.01):
+                deducoes, base = 0.0, total_sb
+                aliquota = self._parse_valor(m_row_sem_base.group(1)) / 100
+                iss = self._parse_valor(m_row_sem_base.group(2))
+                iss_retido = m_row_sem_base.group(3).strip().lower() == 'sim'
+            elif m_row:
                 deducoes = self._parse_valor(m_row.group(1))
                 base = self._parse_valor(m_row.group(2))
                 aliquota = self._parse_valor(m_row.group(3)) / 100
@@ -20024,6 +20118,11 @@ class SPPdfExtractor:
             m_liq = re.search(r'VALOR\s+L[ÍI]QUIDO\s+DA\s+NOTA\s+FISCAL\s*:?\s*R\$\s*([\d\.,]+)', t, re.IGNORECASE)
             liquido = self._parse_valor(m_liq.group(1)) if m_liq else val_serv
 
+            # "ISSQN Retido: Sim" = o Valor do ISS impresso é o retido. Sem
+            # `valor_iss_retido` o Conjunto de Dados saía com IssRetido=1 e
+            # sem a tag ValorIssRetido, e o conjunto 111 do Domínio só lança o
+            # ISS retido com IssRetido=1 E ValorIssRetido > 0 (def 2035) - o
+            # ISS sumia na importação (2026-12-17).
             return Valores(
                 valor_servicos=val_serv,
                 valor_deducoes=deducoes,
@@ -20031,6 +20130,7 @@ class SPPdfExtractor:
                 valor_ir=ir, valor_csll=csll, outras_retencoes=outras,
                 base_calculo=base, aliquota=aliquota, valor_iss=iss,
                 iss_retido=iss_retido,
+                valor_iss_retido=iss if iss_retido else 0.0,
                 valor_liquido_nfse=liquido,
             )
 
@@ -21230,9 +21330,37 @@ class SPPdfExtractor:
             # Captura 'Contribuições Sociais - Retidas' do DANFSe (Geralmente PIS/COFINS/CSLL juntos)
             m_soc = re.search(r'Contribui[çc][õo]es\s+Sociais\s*[-–]\s*Retidas\s*[\n\r\s]*R?\$?\s*([\d\.,]+)', t, re.IGNORECASE)
             if m_soc: csll = self._parse_valor(m_soc.group(1))
+            # Combinada declarada ("PIS/COFINS/CSLL Retidos") = único valor
+            # de PCC: PIS/COFINS lidos ao lado são desconsiderados (decisão do
+            # usuário 2026-12-16). Sem a descrição, a linha pode ser só a CSLL.
+            if csll > 0 and re.search(r'PIS\s*/\s*COFINS\s*/\s*CSLL\s+Retid', t, re.IGNORECASE):
+                pis = cofins = 0.0
         else:
             csll = self._parse_valor(m_csll.group(1))
-        
+
+        # NFS-e de São Paulo DIGITAL, modelo da grade com "Contribuição
+        # Previdenciária - Retida (R$) | IRRF | COFINS | PIS/PASEP | IPI" +
+        # linha "Contribuições Sociais - Retidas (R$)" (achado real
+        # 2026-12-17, nº 00009474, LPE ENGENHARIA -> SP INCORPORADORA, R$
+        # 5.000,00): o pdfminer despeja os 6 rótulos e depois os valores fora
+        # da ordem das colunas, e os padrões rótulo->valor acima liam IRRF 0,00
+        # e "CSLL" 3,00 (o "3" de "3 - PIS/COFINS/CSLL Retidos"). Impresso:
+        # INSS 0,00, IRRF 75,00, Contribuições Sociais 232,50 (combinada),
+        # líquido 4.692,50 na discriminação. Lê a grade no texto reconstruído
+        # por coordenada - mesmo formato da NFS-e de SP escaneada, mesmo leitor
+        # (`_sp2_retencoes_modelo_previdenciaria`) e a mesma regra da
+        # combinada (PIS/COFINS ao lado desconsiderados). Só substitui quando
+        # a linha de valores da grade vem inteira (4 ou 5 números).
+        if (self.layout == LAYOUT_SAO_PAULO and not getattr(self, 'from_ocr', False)
+                and re.search(r'Contribui\S*\s+Previdenci', t, re.IGNORECASE)):
+            t_coord = self._reconstruir_texto_por_coordenadas()
+            m_lin_fed = re.search(r'Contribui\S*\s+Previdenci[^\n]*PIS[^\n]*\n[\s|]*([^\n]*)',
+                                  t_coord, re.IGNORECASE) if t_coord else None
+            if m_lin_fed and len(re.findall(r'\d{1,3}(?:\.\d{3})*,\d{2}', m_lin_fed.group(1))) in (4, 5):
+                inss, ir, cofins, pis, csll = self._sp2_retencoes_modelo_previdenciaria(t_coord)
+                if csll > 0 and self._SP2_PCC_COMBINADA.search(t_coord):
+                    cofins = pis = 0.0
+
         val_deducoes = 0.0
         m_ded = re.search(r'Dedu[çc][õo]es\s+Base\s+C[áa]lculo\s*[:\s\n]*R?\$?\s*([\d\.,]+)', t, re.IGNORECASE)
         if m_ded: val_deducoes = self._parse_valor(m_ded.group(1))
@@ -26947,6 +27075,40 @@ class SPPdfExtractor:
             m = re.search(rx, fonte, re.IGNORECASE)
             ecos[chave] = self._parse_valor(m.group(1)) if m else None
         return ecos
+
+    @staticmethod
+    def _salvador_pis_cofins_fora_da_combinada(t: str, grade: str, val_serv: float, inss: float,
+                                               pis: float, cofins: float, ir: float, csll: float,
+                                               outras: float, liquido: float,
+                                               iss: float = 0.0) -> bool:
+        """Nota Salvador cuja 5ª coluna da grade é "Contribuições Sociais (R$)"
+        (retenção PCC COMBINADA, lida em `valor_csll`) e que imprime também
+        "Valor PIS"/"Valor COFINS" de APURAÇÃO PRÓPRIA (achado real
+        2026-12-16, nº 00001884, NESTOR TAVORA ADVOGADOS: PIS 71,50 + COFINS
+        330,00 ao lado de Contribuições Sociais 511,50; "Os valores de
+        PIS/COFINS referem-se aos Valores de Apuração Própria"). Decisão do
+        usuário 2026-12-16: a combinada é o único PCC, PIS/COFINS
+        desconsiderados. Exige, além do rótulo "Sociais" na grade ou da frase
+        de apuração própria, que o Valor Líquido IMPRESSO feche SEM descontar
+        PIS/COFINS e NÃO feche descontando-os - PIS/COFINS que são retenção
+        de verdade nunca são zerados.
+
+        O líquido pode também descontar o ISS RETIDO (2026-12-17): aceita-se
+        "serviço - INSS - IR - Contribuições Sociais - outras" com ou sem o
+        ISS da grade, e em NENHUMA das duas variantes pode fechar descontando
+        PIS/COFINS."""
+        if not (pis or cofins) or csll <= 0 or liquido <= 0 or val_serv <= 0:
+            return False
+        cabecalho = grade.split('\n', 1)[0]
+        if not (re.search(r'Sociais', cabecalho, re.IGNORECASE)
+                or re.search(r'PIS\s*/\s*COFINS\s+referem-se\s+aos\s+Valores\s+de\s+Apura',
+                             t, re.IGNORECASE)):
+            return False
+        base_liq = val_serv - inss - ir - csll - outras
+        variantes = (base_liq, base_liq - iss) if iss > 0 else (base_liq,)
+        fecha = lambda v: abs(v - liquido) <= 0.02  # noqa: E731
+        return (any(fecha(v) for v in variantes)
+                and not any(fecha(v - pis - cofins) for v in variantes))
 
     def _sp2_pcc_combinada(self, t: str, val_serv: float, inss: float, ir: float, contrib: float):
         """Modelo da grade com PIS/COFINS/CSLL retidos JUNTOS ("Descrição
