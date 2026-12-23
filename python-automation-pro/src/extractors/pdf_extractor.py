@@ -26,6 +26,8 @@ from ..utils.ibge_resolver import IBGEResolver, _normaliza_nome
 from . import feira_nfse_nacional as _feira_nac
 from . import sp_identificador as _sp_ident
 from . import sp_discriminacao_datilografada as _sp_dat
+from . import salvador_prestador_recorte as _ssa_prest
+from . import sp_skytef_prefeitura as _sp_skytef
 from . import saubara_nfse as _saubara
 from . import dacte_os_texto as _dacte
 from . import nota_locacao as _nota_loc
@@ -1090,6 +1092,18 @@ class SPPdfExtractor:
         # compartilhada por outros emitentes - mesmo critério de Cuiabá/
         # Goiânia e Mata de São João/SAATRI, ver docstring do layout).
         if re.search(r'04\.?988\.?631[/.]?0001-?11', t, re.IGNORECASE):
+            # NFS-e da PREFEITURA DE SÃO PAULO emitida pela própria SKYTEF e
+            # ESCANEADA (achado real 2026-12-17, nota nº 1088438 ->
+            # RG RESTAURANTE, `Scan2026-12-17_083635.pdf` pág. 3): é o
+            # template oficial do município, não a fatura Qive — saía em
+            # LAYOUT_SP_SKYTEF com o prestador fixo do letterhead Qive,
+            # tomador sentinela e valores zerados. Gate estreito (mesmo
+            # critério do tomador de Feira de Santana): título completo da
+            # Prefeitura de São Paulo E página vinda de OCR. As faturas Qive
+            # (digitais, sem esse título) seguem no layout próprio.
+            if getattr(self, 'from_ocr', False) and re.search(
+                    r'PREFEITURA\s+DO\s+MUNIC[IÍ]PIO\s+DE\s+S[AÃ]O\s+PAULO', t, re.IGNORECASE):
+                return LAYOUT_SAO_PAULO_2
             return LAYOUT_SP_SKYTEF
         # Caixa Cartões Pré-Pagos (mesma plataforma Qive, outro emitente) -
         # detectado só pelo CNPJ, mesmo critério do SKYTEF.
@@ -1684,6 +1698,18 @@ class SPPdfExtractor:
         # compartilhada por outros emitentes - mesmo critério de Cuiabá/
         # Goiânia e Mata de São João/SAATRI, ver docstring do layout).
         if re.search(r'04\.?988\.?631[/.]?0001-?11', t, re.IGNORECASE):
+            # NFS-e da PREFEITURA DE SÃO PAULO emitida pela própria SKYTEF e
+            # ESCANEADA (achado real 2026-12-17, nota nº 1088438 ->
+            # RG RESTAURANTE, `Scan2026-12-17_083635.pdf` pág. 3): é o
+            # template oficial do município, não a fatura Qive — saía em
+            # LAYOUT_SP_SKYTEF com o prestador fixo do letterhead Qive,
+            # tomador sentinela e valores zerados. Gate estreito (mesmo
+            # critério do tomador de Feira de Santana): título completo da
+            # Prefeitura de São Paulo E página vinda de OCR. As faturas Qive
+            # (digitais, sem esse título) seguem no layout próprio.
+            if getattr(self, 'from_ocr', False) and re.search(
+                    r'PREFEITURA\s+DO\s+MUNIC[IÍ]PIO\s+DE\s+S[AÃ]O\s+PAULO', t, re.IGNORECASE):
+                return LAYOUT_SAO_PAULO_2
             return LAYOUT_SP_SKYTEF
         # Caixa Cartões Pré-Pagos (mesma plataforma Qive, outro emitente) -
         # detectado só pelo CNPJ, mesmo critério do SKYTEF.
@@ -4908,6 +4934,8 @@ class SPPdfExtractor:
             # só as linhas datilografadas votadas (`sp_discriminacao_datilografada`).
             disc_dat = _sp_dat.discriminacao_das_marcas(t)
             if disc_dat:
+                if _sp_skytef.eh_nota_skytef(t):
+                    disc_dat = _sp_skytef.corrigir_discriminacao(disc_dat)
                 return disc_dat
             # Bloco entre "DISCRIMINAÇÃO DE SERVIÇOS" e "ALÍQUOTAS DOS TRIBUTOS"
             # (ou "VALOR TOTAL DO SERVIÇO"), no OCR de 2 colunas ruidoso. A
@@ -5979,6 +6007,14 @@ class SPPdfExtractor:
             cnae = (_feira_nac.ler_marcadores(t).get('CNAE') or [None])[0]
             return cnae if cnae and _feira_nac.cnae_plausivel(cnae) else None
 
+        if self.layout == LAYOUT_SALVADOR and _ssa_prest.MARCA_RECORTE in t:
+            # Mesma variante do recorte do prestador (nota nº 00008799):
+            # "CNAE\n6920601 - Atividades de contabilidade". Só aqui - o
+            # Salvador escaneado em geral segue sem CNAE. Ilegível: None
+            # (sentinela 0000000 do transformer) + aviso.
+            m = re.search(r'^CNAE\s*:?\s*\n\s*(\d{4})-?(\d)/?(\d{2})\s*-\s*[A-Za-zÀ-ú]', t, re.MULTILINE)
+            return ''.join(m.groups()) if m else None
+
         if self.layout == LAYOUT_JOAO_PESSOA:
             # "CNAE / CBO\n3329-5/01-02 - SERVICOS DE MONTAGEM..." — subclasse
             # oficial "NNNN-N/NN" antes do primeiro "-" descritivo (o "-02"
@@ -6206,6 +6242,13 @@ class SPPdfExtractor:
             m = re.search(r'\b([A-Z0-9]{4}-[A-Z0-9]{4})\b', t)
             if m:
                 return m.group(1).upper()
+            # NFS-e emitida pela SKYTEF: código impresso SEM hífen ("4ITZ5BMD"),
+            # recuperado e votado no recorte do cabeçalho (ver
+            # `sp_skytef_prefeitura.ler_codigo_sem_hifen`). Só depois de todas
+            # as formas com hífen falharem.
+            m = re.search(rf'^{re.escape(_sp_skytef.MARCA_CODIGO)}\s*([A-Z0-9]{{8}})$', t, re.MULTILINE)
+            if m:
+                return m.group(1)
 
         if self.layout == LAYOUT_OSASCO_NFSE:
             # "Autenticador: HYMUXRDB" é o código de verificação impresso da
@@ -6439,6 +6482,15 @@ class SPPdfExtractor:
                     candidato = m_cod.group(1)
                     if re.search(r'\d', candidato) and re.search(r'[A-Z]', candidato):
                         return candidato
+
+        if self.layout == LAYOUT_SALVADOR and _ssa_prest.MARCA_RECORTE in t:
+            # Quadro do prestador reescrito pelo recorte (nota nº 00008799,
+            # Scan2026-12-17_083635.pdf pág. 2): código gravado COMO IMPRESSO,
+            # com o hífen ("JGIS-SVSP") - pedido do usuário só para esta
+            # variante; as demais notas de Salvador seguem sem hífen.
+            m = re.search(r'Verifica[çc][ãa]o\s*:?\s*\n\s*([A-Z0-9]{4}-[A-Z0-9]{4})\s*$', t, re.MULTILINE)
+            if m:
+                return m.group(1)
 
         if self.layout == LAYOUT_SALVADOR:
             # O rótulo "Código de Verificação" quase sempre sai truncado/corrompido
@@ -19623,19 +19675,29 @@ class SPPdfExtractor:
             # (ex.: "PERC. ISS 2.90% Valor ISS: 137,06", que na verdade é o
             # COFINS de 7,60%). O total vem de "VALOR TOTAL DO SERVIÇO = R$ ...".
             m_val = re.search(r'VALOR\s+TOTAL\s+DO\s+SERVI[ÇC]O\s*=?\s*R\$?\s*([\d\.,]+)', t, re.IGNORECASE)
+            # NFS-e emitida pela SKYTEF (achado real 2026-12-17, nota nº
+            # 1088438): o sistema do emitente imprime "VALOR TOTAL DOS
+            # SERVIÇOS = 110,00" e a fonte condensada cola os rótulos da grade
+            # ("Valor Totaldas Deduções", "Valordo ISS") e separa o "%" da
+            # alíquota ("2,90 %") - só nessa nota os padrões toleram isso.
+            nota_skytef = _sp_skytef.eh_nota_skytef(t)
+            if not m_val and nota_skytef:
+                m_val = re.search(r'VALOR\s+TOTAL\s+DOS\s+SERVI[ÇC]OS\s*=\s*R?\$?\s*([\d\.]*,\d{2})',
+                                  t, re.IGNORECASE)
             val_serv = self._parse_valor(m_val.group(1)) if m_val else 0.0
 
             NUM = r'([\d\.]*,\d{2})'
+            sep_rot, sep_pct = (r'\s*', r'\s*%?') if nota_skytef else (r'\s+', r'%?')
             m_grid = re.search(
-                r'Valor\s+Total\s+das\s+Dedu[çc][õo]es.*?Base\s+de\s+C[áa]lculo.*?'
+                rf'Valor{sep_rot}Total{sep_rot}das\s+Dedu[çc][õo]es.*?Base\s+de\s+C[áa]lculo.*?'
                 # `[\s|]*`: a borda esquerda da caixa pode vir lida como "|"
                 # antes da linha de valores (achado real 2026-11-04, APROAR
                 # nº 00000228: "| 0,00 41.326,00 5,00% 2.066,30 0,00").
                 # `[\s|]+` entre os valores: a divisória interna da grade
                 # também pode vir lida como "|" (achado real 2026-11-12,
                 # PLUXEE nº 08980330: "0,00 6,00 2,00% | 0,12 0,00").
-                r'Al[íi]quota.*?Valor\s+do\s+ISS.*?\n[\s|]*'
-                + NUM + r'[\s|]+' + NUM + r'[\s|]+' + NUM + r'%?[\s|]+' + NUM,
+                rf'Al[íi]quota.*?Valor{sep_rot}do\s+ISS.*?\n[\s|]*'
+                + NUM + r'[\s|]+' + NUM + r'[\s|]+' + NUM + sep_pct + r'[\s|]+' + NUM,
                 t, re.IGNORECASE | re.DOTALL)
             if m_grid:
                 deducoes = self._parse_valor(m_grid.group(1))
@@ -19874,7 +19936,23 @@ class SPPdfExtractor:
                         if base4 > 0 and abs(base4 * aliq4 - iss4) < 0.05:
                             deducoes, base, aliq, iss = ded4, base4, aliq4, iss4
                             grid4_confiavel = True
-                    if not grid4_confiavel:
+                    if not grid4_confiavel and re.search(
+                            r'emitida\s+por\s+Sociedade\s+de\s+U\S{0,2}profiss', t, re.IGNORECASE):
+                        # "Nota Salvador emitida por Sociedade de
+                        # Uniprofissionais": ISS fixo por profissional, e a
+                        # grade imprime "*" em Base de Cálculo, Alíquota e
+                        # Valor do ISS — AUSENTES, não ilegíveis (achado real
+                        # 2026-12-17, nota nº 00008799/NORTE SOLUCOES
+                        # CONTABEIS; OCR lê "Umprofisstonais"). Alíquota e
+                        # ISS ficam 0,00 e a Base segue Serviços − Deduções
+                        # (o mesmo resultado final do "RECOLHIDO POR QUOTA
+                        # PROFISSIONAL" acima, cuja base zerada é refeita
+                        # pela identidade logo abaixo); sem o aviso de célula
+                        # ilegível nem a Base do recorte da célula ("*").
+                        # Só quando nenhuma grade de valores casou.
+                        aliq, iss = 0.0, 0.0
+                        self._salvador_uniprofissional_sem_iss = True
+                    elif not grid4_confiavel:
                         # Achado real, nota nº 00000080/UFFICIO: quando há um
                         # Valor dos Serviços de verdade (nota emitida, não
                         # "quota profissional") mas nenhuma das grades acima
@@ -22285,6 +22363,23 @@ class SPPdfExtractor:
                                         # palavras cobertas -> sentinela + aviso.
                                         best_text = f"{best_text}\nSSA_DISCRIMINACAO_ILEGIVEL"
 
+                        # (4) Quadro do PRESTADOR embaralhado: nenhum CNPJ
+                        # que feche o DV e, dentro dele, o "Nome/Razão Social"
+                        # do TOMADOR — emendado pelo recorte fixo da razão
+                        # (`_ocr_recut_prestador_razao_salvador`, que só
+                        # aceita razão terminada em LTDA/ME/S.A. e, com a
+                        # razão do prestador sem esse sufixo, pega a do
+                        # tomador logo abaixo). Achado real 2026-12-17, nota
+                        # nº 00008799/NORTE SOLUCOES CONTABEIS SOCIEDADE
+                        # SIMPLES — ver `salvador_prestador_recorte`. O quadro
+                        # relido sozinho, por maioria, substitui o trecho.
+                        if _ssa_prest.precisa_recorte(best_text, self._validate_cnpj_cpf):
+                            palavras_prest = self._palavras_pagina_salvador(page)
+                            if palavras_prest:
+                                leituras_prest = self._ocr_recut_bloco_prestador_salvador(page, palavras_prest)
+                                campos_prest = _ssa_prest.campos_votados(leituras_prest, self._validate_cnpj_cpf)
+                                best_text = _ssa_prest.reescrever(best_text, best_text, campos_prest)
+
                 # Simões Filho/BA: recorta e reprocessa em zoom alto o bloco do
                 # PRESTADOR (Endereço/CEP/Inscrição Municipal) — a leitura de
                 # página inteira erra CEP e Inscrição Municipal (ver docstring
@@ -22516,13 +22611,33 @@ class SPPdfExtractor:
                     # datilografado, por votação entre leituras - ver
                     # `sp_discriminacao_datilografada`. Sem indício de letra
                     # de mão, não emite nada (nota fica como antes).
+                    # NFS-e da própria SKYTEF (achado real 2026-12-17, nota
+                    # nº 1088438): fonte proporcional com recuo e valor
+                    # tabulado - perfil próprio, ver `sp_skytef_prefeitura`.
+                    nota_skytef = best_angle == 0 and _sp_skytef.eh_nota_skytef(best_text)
                     if faixa_disc:
                         try:
-                            marcas_disc = _sp_dat.ler_faixa(page, best_angle, *faixa_disc)
+                            marcas_disc = _sp_dat.ler_faixa(
+                                page, best_angle, *faixa_disc,
+                                perfil=_sp_dat.PERFIL_PROPORCIONAL if nota_skytef else None)
                         except Exception:
                             marcas_disc = ""
                         if marcas_disc:
                             best_text = f"{marcas_disc}{best_text}"
+
+                    # Mesma nota: endereços em colunas tabuladas sem " - ",
+                    # palavras coladas pela fonte condensada e Código de
+                    # Verificação sem hífen - ver `sp_skytef_prefeitura`.
+                    if nota_skytef:
+                        try:
+                            dados_sky = _sp_skytef.dados_pagina(page)
+                            cod_sky = _sp_skytef.ler_codigo_sem_hifen(page, dados_sky)
+                            best_text = _sp_skytef.aplicar_trocas(
+                                best_text, _sp_skytef.ler_linhas_entidades(page, dados_sky))
+                            if cod_sky:
+                                best_text = f"{_sp_skytef.MARCA_CODIGO} {cod_sky}\n{best_text}"
+                        except Exception:
+                            pass
 
                 # Ribeirão Preto/SP (PDF digital): a caixa "Número / Data de
                 # emissão / Código de verificação" só recupera o rótulo
@@ -25588,6 +25703,38 @@ class SPPdfExtractor:
     # página inteira em zoom 3 (`image_to_data`) e devolvem só o que
     # várias leituras independentes CONFIRMAM — nunca um palpite único.
     # ------------------------------------------------------------------
+    def _ocr_recut_bloco_prestador_salvador(self, page, palavras) -> List[str]:
+        """Leituras do quadro do PRESTADOR recortado sozinho — do rótulo
+        "PRESTADOR" até logo acima do 2º "Nome/Razão Social" (o do tomador),
+        da margem esquerda até 72% da largura (fora o logotipo do emitente)
+        — em zoom 4/6/8, PSM 4/6, 'por' e 'eng'. Usado só quando a leitura
+        de página inteira embaralha esse quadro (ver
+        `salvador_prestador_recorte`; achado real 2026-12-17, nota nº
+        00008799/NORTE SOLUCOES CONTABEIS)."""
+        try:
+            import pymupdf
+            z = self._SSA_ZOOM_PALAVRAS
+            textos = [(t or '').strip() for t in palavras['text']]
+            i_prest = next((i for i, t in enumerate(textos) if re.match(r'PRESTADOR', t)), None)
+            if i_prest is None:
+                return []
+            topo_prest = palavras['top'][i_prest]
+            nomes = sorted((i for i, t in enumerate(textos)
+                            if re.match(r'Nome/Raz', t) and palavras['top'][i] > topo_prest),
+                           key=lambda i: palavras['top'][i])
+            if len(nomes) < 2:
+                return []
+            i_tom = nomes[1]
+            y0 = (topo_prest - 6) / z
+            y1 = (palavras['top'][i_tom] - palavras['height'][i_tom] * 2.2) / z
+            if y1 <= y0:
+                return []
+            clip = pymupdf.Rect(0, y0, page.rect.width * 0.72, y1)
+            return self._ocr_clip_leituras(page, clip, [(4.0, 6), (4.0, 4), (6.0, 6), (6.0, 4),
+                                                        (8.0, 6), (8.0, 4)])
+        except Exception:
+            return []
+
     _SSA_ZOOM_PALAVRAS = 3.0
 
     @classmethod
@@ -28952,6 +29099,16 @@ class SPPdfExtractor:
                 f"Base de Cálculo × Alíquota não confere com o Valor do ISS lido "
                 f"({_b:.2f} × {_a * 100:.2f}% ≠ {_i:.2f}) — valores mantidos como lidos, conferir na nota"
             )
+        if self.layout == LAYOUT_SALVADOR and _ssa_prest.MARCA_RECORTE in (self.raw_text or '') \
+                and self._extrair_codigo_cnae() is None:
+            avisos.append(
+                "CNAE impresso ilegível no scan - CodigoCnae gravado 0000000; "
+                "confira na nota")
+        if getattr(self, '_salvador_uniprofissional_sem_iss', False):
+            avisos.append(
+                "Nota emitida por Sociedade de Uniprofissionais (ISS fixo): Base de "
+                "Cálculo, Alíquota e Valor do ISS impressos como \"*\" - Alíquota e "
+                "Valor do ISS gravados 0,00; Base de Cálculo = Valor dos Serviços")
         if getattr(self, '_salvador_aliquota_iss_zerada', False):
             avisos.append(
                 "Alíquota/Valor do ISS não confiáveis nesta grade (célula "
