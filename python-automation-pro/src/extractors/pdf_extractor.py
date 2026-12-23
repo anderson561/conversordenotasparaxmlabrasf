@@ -2137,6 +2137,13 @@ class SPPdfExtractor:
             # livre da discriminação (ex.: "mês de Setembro de 2026").
             return datetime(data_emissao.year, data_emissao.month, 1)
 
+        if layout == LAYOUT_FEIRA_NFSE_NACIONAL:
+            # "Período de Competência" impresso ao lado da emissão (mesma
+            # linha de valores - ver `_extrair_data_emissao`).
+            cab = _feira_nac.cabecalho_emissao(t)
+            if cab:
+                return cab['competencia']
+
         if layout == LAYOUT_JOAO_PESSOA:
             # Mesma grade de 3 campos por linha da emissão/número (ver
             # `_extrair_data_emissao`) — "Competência" é o 2º valor
@@ -2474,6 +2481,16 @@ class SPPdfExtractor:
                 return data
             self._data_emissao_fallback = True
             return datetime.now()
+        if self.layout == LAYOUT_FEIRA_NFSE_NACIONAL:
+            # Linha de valores "Emissão | Período de Competência | Município
+            # de Prestação" (ver `feira_nfse_nacional.cabecalho_emissao`).
+            # Achado real 2026-12-17, INFRATECH nº 2026000001150: o rótulo
+            # "Emissão" e essa linha saíram separados por outras linhas no
+            # OCR e o padrão genérico pegou o "Vencimento: 14/01/2027" da
+            # descrição. Sem a linha inteira, segue o fluxo de sempre.
+            cab = _feira_nac.cabecalho_emissao(t)
+            if cab:
+                return cab['emissao']
         if self.layout == LAYOUT_JOAO_PESSOA:
             # Grade "Data e hora de emissão / Competência / Número" numa
             # linha só, valores na linha seguinte ("14/08/2026 15:27:19
@@ -5962,6 +5979,9 @@ class SPPdfExtractor:
             # CNAE: 4520001." (achado real 2026-12-10, NFS-e nº 2026000001349):
             # item 31.01 da LC 116 em 4 dígitos no início da linha da atividade.
             # Sem o código (foto cortada, "Advocacia, CNAE: ...") segue o default.
+            conferido = self._feira_nac_item_conferido()
+            if conferido:
+                return conferido
             m_sp = re.search(r'SERVI[ÇC]O\s+PRESTADO\s*\n+\s*(\d{2})(\d{2})\s+-\s+[A-Za-zÀ-ú]', t, re.IGNORECASE)
             if m_sp and 1 <= int(m_sp.group(1)) <= 40:
                 return m_sp.group(1) + m_sp.group(2)
@@ -11400,6 +11420,12 @@ class SPPdfExtractor:
         partes: List[str] = []
         if servico:
             atividade = re.split(r',?\s*CNAE', servico, maxsplit=1, flags=re.IGNORECASE)[0].strip(' ,.')
+            conferido = self._feira_nac_item_conferido()
+            if conferido:
+                # Código cortado pela borda e conferido pela descrição oficial
+                # do subitem (ver `_feira_nac_item_conferido`): o texto da
+                # discriminação leva o código conferido, não a leitura cortada.
+                atividade = re.sub(r'^\S*?\d{4}(?=\s+-\s)', conferido, atividade)
             cnae = self._extrair_codigo_cnae()
             # O CNAE impresso na linha vem do OCR de página inteira (dígito
             # final instável): só entra o valor votado, nunca o da linha.
@@ -11411,11 +11437,14 @@ class SPPdfExtractor:
             # ("=> E", "ee reeee...") e perde linhas; o recorte por coluna,
             # votado entre zooms, é a fonte da descrição.
             linhas = list(marc['DESCSCAN'])
-            for div in marc.get('DESCSCAN_DIVERGENTE', []):
-                lida, _, alternativas = div.partition('|')
-                self._feira_nac_aviso(
-                    f"Discriminação: o trecho \"{lida}\" teve leituras divergentes no scan "
-                    f"({alternativas}) - mantida a leitura majoritária; confira no original")
+            if marc.get('CORRECAO'):
+                linhas = self._feira_nac_descscan_corrigida(linhas, marc)
+            else:
+                for div in marc.get('DESCSCAN_DIVERGENTE', []):
+                    lida, _, alternativas = div.partition('|')
+                    self._feira_nac_aviso(
+                        f"Discriminação: o trecho \"{lida}\" teve leituras divergentes no scan "
+                        f"({alternativas}) - mantida a leitura majoritária; confira no original")
         elif linhas and (marc.get('DESC_CORTADO') or ['0'])[0] == '1':
             linhas = _feira_nac.descricao_sem_inicio_cortado(linhas)
             self._feira_nac_aviso(
@@ -11427,6 +11456,92 @@ class SPPdfExtractor:
             self._feira_nac_aviso("Discriminação do serviço não recuperada da foto - mantido o texto genérico")
             return "Serviços prestados conforme nota fiscal."
         return re.sub(r'\s+', ' ', ' '.join(partes)).strip()
+
+    def _feira_nac_descscan_corrigida(self, linhas: List[str], marc: dict) -> List[str]:
+        """Discriminação do scan íntegro INCLINADO (modo corrigido - marcador
+        FEIRANAC_CORRECAO; achado real 2026-12-17, INFRATECH nº
+        2026000001150/1151).
+
+        1. Linha vencedora que é só o INÍCIO das demais leituras (o recorte de
+           meia largura, que exclui o carimbo à direita, trunca a linha longa:
+           "... compressão de c"): vale a leitura mais longa que a leitura de
+           página inteira (independente) confirma, linha idêntica.
+        2. O fiapo da 1ª letra cortada pela borda esquerda vira um sinal solto
+           ("'restação", "“axa"): o sinal sai, a letra NÃO é completada.
+        3. Divergência que some depois do item 2 (ou só de caixa), ou cuja
+           leitura majoritária a página inteira confirma, não gera aviso."""
+        pagina = {re.sub(r'\s+', ' ', ln).strip() for ln in self.raw_text.split('\n')
+                  if ln.strip() and not ln.startswith('FEIRANAC_')}
+        saida = list(linhas)
+        for div in marc.get('DESCSCAN_DIVERGENTE', []):
+            lida, _, alternativas = div.partition('|')
+            alts = [a.strip() for a in alternativas.split(' / ') if a.strip()]
+            mais_longas = {a for a in alts if a.startswith(lida) and len(a) > len(lida) and a in pagina}
+            if len(mais_longas) == 1 and lida in saida:
+                saida[saida.index(lida)] = mais_longas.pop()
+                continue
+            limpa = _feira_nac.sem_residuo_de_borda(lida)[0].casefold()
+            if all(_feira_nac.sem_residuo_de_borda(a)[0].casefold() == limpa for a in alts):
+                continue
+            if limpa in {_feira_nac.sem_residuo_de_borda(ln)[0].casefold() for ln in pagina}:
+                # A leitura majoritária é confirmada, linha idêntica, pela
+                # leitura de página inteira (independente): as divergentes são
+                # as do recorte de meia largura (truncadas) ou ruído isolado.
+                continue
+            self._feira_nac_aviso(
+                f"Discriminação: o trecho \"{lida}\" teve leituras divergentes no scan "
+                f"({alternativas}) - mantida a leitura majoritária; confira no original")
+        cortadas = [_feira_nac.sem_residuo_de_borda(ln) for ln in saida]
+        if any(cortada for _, cortada in cortadas):
+            self._feira_nac_aviso(
+                "Discriminação: a borda esquerda do scan inclinado cortou a 1ª letra de linhas da "
+                "descrição - mantido só o texto legível, sem completar; confira no original")
+        return [ln for ln, _ in cortadas]
+
+    def _feira_nac_item_conferido(self) -> Optional[str]:
+        """Item da LC 116 conferido pela descrição oficial do subitem
+        impressa ao lado do código (ver `feira_nfse_nacional.
+        item_lc116_conferido`): a borda esquerda do scan inclinado corta o 1º
+        dígito (INFRATECH nº 2026000001151: "0719" lido "9719"/"2719")."""
+        marc = _feira_nac.ler_marcadores(self.raw_text)
+        if not marc.get('CORRECAO'):
+            return None
+        linhas = list(marc.get('SERVICO', [])) + [
+            ln for ln in self.raw_text.split('\n') if not ln.startswith('FEIRANAC_')]
+        res = _feira_nac.item_lc116_conferido(linhas)
+        if not res:
+            return None
+        codigo, completado = res
+        if completado:
+            self._feira_nac_aviso(
+                f"Item da LC 116: o 1º dígito do código saiu cortado pela borda do scan - "
+                f"{codigo[:2]}.{codigo[2:]} conferido pela descrição oficial do subitem impressa ao lado; confira")
+        return codigo
+
+    def _feira_nac_municipio_incidencia(self) -> Optional[str]:
+        """Município de Prestação do Serviço impresso no cabeçalho E
+        confirmado por "Exigibilidade do ISS: Exigível em <município>" (LC
+        116/2003 art. 3º - achado real 2026-12-17, INFRATECH nº
+        2026000001150/1151: obra em Lajedinho/BA, ISS exigível em Lajedinho).
+        Mesma convenção de Guarulhos/Monte Santo/DANFSe v2.0: a incidência vai
+        para o município da prestação. Município de Feira de Santana, sem a
+        confirmação, ou fora da tabela IBGE do conversor: None (padrão do
+        transformer = município do prestador), este último com aviso."""
+        t = self.raw_text
+        cab = _feira_nac.cabecalho_emissao(t)
+        if not cab or not cab['municipio'] or not _feira_nac.municipio_exigibilidade(t, cab['municipio']):
+            return None
+        chave = re.sub(r'[^\w\s]', '', cab['municipio']).strip().upper()
+        if _feira_nac.sem_acento(chave) == _feira_nac.sem_acento(_feira_nac.MUNICIPIO_FEIRA).upper():
+            return None
+        codigo = _ibge_resolver.KNOWN_CITIES.get(chave)
+        if not codigo or not codigo.startswith(_ibge_resolver.UF_PREFIXES.get(cab['uf'], '-')):
+            self._feira_nac_aviso(
+                f"ISS exigível em {cab['municipio']}/{cab['uf']} (Município de Prestação do Serviço), "
+                "mas o município não consta na tabela IBGE do conversor - incidência mantida no "
+                "município do prestador; confira")
+            return None
+        return codigo
 
     def _feira_nac_incentivador_cultural(self) -> bool:
         """Linha de rótulos com "Incentivador Cultural" e "Simples Nacional";
@@ -11461,7 +11576,11 @@ class SPPdfExtractor:
                 zoom, _, linha = bruto.partition('|')
                 por_zoom.setdefault(f'zoom {zoom}', {})[chave] = linha
         fontes.extend(por_zoom.items())
-        lido, avisos = _feira_nac.resolver_valores_grade(fontes, marc.get('DESCSCAN', []))
+        # Célula "ISS Retido (R$)" relida sozinha (modo corrigido do scan
+        # inclinado, INFRATECH nº 2026000001150/1151): votos extras da célula.
+        celulas = [(f"iss retido {zoom}", valor) for zoom, _, valor in
+                   (bruto.partition('|') for bruto in marc.get('ISS_RETIDO', []))]
+        lido, avisos = _feira_nac.resolver_valores_grade(fontes, marc.get('DESCSCAN', []), celulas)
         if not lido:
             return None
         for aviso in avisos:
@@ -11629,6 +11748,9 @@ class SPPdfExtractor:
                 uf=uf,
                 cep=cep or '00000000',
             ),
+            # Fone/Fax votado entre zooms (só no modo corrigido do scan
+            # inclinado - ver `feira_nfse_nacional._recorte_contatos`).
+            telefone=(marc.get(f'FONE_{sufixo_k}') or [None])[0],
         )
 
     def _extrair_entidade_ribeirao_preto(self, t: str, is_prestador: bool) -> Entidade:
@@ -31589,6 +31711,8 @@ class SPPdfExtractor:
         Serviço: Fora do Município" + linha de texto livre "OBRA: ...,
         <CIDADE>/<UF>" (achado real, nota nº 65, obra em Camaçari/BA)."""
         t = self.raw_text
+        if self.layout == LAYOUT_FEIRA_NFSE_NACIONAL:
+            return self._feira_nac_municipio_incidencia()
         _rp_campos = self._ribeirao_pires_campos()
         if _rp_campos is not None:
             # Campo próprio "Munícipio Incidência <MUNICÍPIO> - <UF>". Sem ele,
