@@ -27,6 +27,11 @@ import re
 from collections import Counter
 from typing import Callable, Dict, List, Optional
 
+# Linha sintética prependida ao texto quando o quadro foi reescrito: é o gate
+# das convenções próprias desta variante no extrator (Código de Verificação
+# com hífen e CNAE impressos, como na nota nº 00008799 - pedido do usuário).
+MARCA_RECORTE = 'SSA_PRESTADOR_RECORTADO'
+
 _ROTULO_NOME = re.compile(r'Nome\s*/?\s*Raz[ãa]o\s+Social', re.IGNORECASE)
 _ROTULO_ENDERECO = re.compile(r'Ender\w{0,3}[çcg]o\s*:?', re.IGNORECASE)
 _ROTULO_EMAIL = re.compile(r'^E-?mail', re.IGNORECASE)
@@ -154,10 +159,11 @@ def bloco_sintetico(campos: Dict[str, str]) -> Optional[str]:
 def reescrever(best_text: str, texto_original: str, campos: Dict[str, str]) -> str:
     """Troca, em `best_text`, o trecho embaralhado do prestador (ver
     `segmento_prestador`, medido na leitura de página inteira) pelo bloco
-    sintético. Sem bloco ou sem o trecho no texto acumulado, devolve
-    `best_text` intacto."""
+    sintético, com `MARCA_RECORTE` na última linha. Sem bloco ou sem o trecho no
+    texto acumulado, devolve `best_text` intacto."""
     seg = segmento_prestador(texto_original)
     bloco = bloco_sintetico(campos)
     if not seg or not bloco or seg not in best_text:
         return best_text
-    return best_text.replace(seg, bloco, 1)
+    # A marca vai no FIM: na 1ª linha ela desloca o parse do prestador.
+    return best_text.replace(seg, bloco, 1).rstrip('\n') + f"\n{MARCA_RECORTE}\n"

@@ -6007,6 +6007,14 @@ class SPPdfExtractor:
             cnae = (_feira_nac.ler_marcadores(t).get('CNAE') or [None])[0]
             return cnae if cnae and _feira_nac.cnae_plausivel(cnae) else None
 
+        if self.layout == LAYOUT_SALVADOR and _ssa_prest.MARCA_RECORTE in t:
+            # Mesma variante do recorte do prestador (nota nº 00008799):
+            # "CNAE\n6920601 - Atividades de contabilidade". Só aqui - o
+            # Salvador escaneado em geral segue sem CNAE. Ilegível: None
+            # (sentinela 0000000 do transformer) + aviso.
+            m = re.search(r'^CNAE\s*:?\s*\n\s*(\d{4})-?(\d)/?(\d{2})\s*-\s*[A-Za-zÀ-ú]', t, re.MULTILINE)
+            return ''.join(m.groups()) if m else None
+
         if self.layout == LAYOUT_JOAO_PESSOA:
             # "CNAE / CBO\n3329-5/01-02 - SERVICOS DE MONTAGEM..." — subclasse
             # oficial "NNNN-N/NN" antes do primeiro "-" descritivo (o "-02"
@@ -6474,6 +6482,15 @@ class SPPdfExtractor:
                     candidato = m_cod.group(1)
                     if re.search(r'\d', candidato) and re.search(r'[A-Z]', candidato):
                         return candidato
+
+        if self.layout == LAYOUT_SALVADOR and _ssa_prest.MARCA_RECORTE in t:
+            # Quadro do prestador reescrito pelo recorte (nota nº 00008799,
+            # Scan2026-12-17_083635.pdf pág. 2): código gravado COMO IMPRESSO,
+            # com o hífen ("JGIS-SVSP") - pedido do usuário só para esta
+            # variante; as demais notas de Salvador seguem sem hífen.
+            m = re.search(r'Verifica[çc][ãa]o\s*:?\s*\n\s*([A-Z0-9]{4}-[A-Z0-9]{4})\s*$', t, re.MULTILINE)
+            if m:
+                return m.group(1)
 
         if self.layout == LAYOUT_SALVADOR:
             # O rótulo "Código de Verificação" quase sempre sai truncado/corrompido
@@ -29082,6 +29099,11 @@ class SPPdfExtractor:
                 f"Base de Cálculo × Alíquota não confere com o Valor do ISS lido "
                 f"({_b:.2f} × {_a * 100:.2f}% ≠ {_i:.2f}) — valores mantidos como lidos, conferir na nota"
             )
+        if self.layout == LAYOUT_SALVADOR and _ssa_prest.MARCA_RECORTE in (self.raw_text or '') \
+                and self._extrair_codigo_cnae() is None:
+            avisos.append(
+                "CNAE impresso ilegível no scan - CodigoCnae gravado 0000000; "
+                "confira na nota")
         if getattr(self, '_salvador_uniprofissional_sem_iss', False):
             avisos.append(
                 "Nota emitida por Sociedade de Uniprofissionais (ISS fixo): Base de "
