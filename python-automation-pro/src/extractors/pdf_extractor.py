@@ -466,6 +466,73 @@ class SPPdfExtractor:
     _CAMACARI_ERP_TRIBUTACAO = re.compile(r'Munic[íi]pio\s+de\s+tributa[çc][ãa]o\s*:\s*2905701(?!\d)', re.IGNORECASE)
     _CAMACARI_ERP_COD_MUNICIPAL = re.compile(r'C[óo]digo\s+de\s+tributa[çc][ãa]o\s+municipal\s*:', re.IGNORECASE)
 
+    _FF_CNPJ = re.compile(r'13\.?398\.?812[/.]?0001-?89')
+    _CPQD_RODAPE = re.compile(r'CPqD\s*[-–]\s*Gest[aã]o\s+P[uú]blica', re.IGNORECASE)
+    _CPQD_TOMADOR = re.compile(r'TOMADOR\s+DE\s+SERVI[CÇ]OS\s*\n\s*Nome\s*/\s*Raz[aã]o\s+Social\s*:', re.IGNORECASE)
+    _CPQD_GRADE = re.compile(r'Valor\s+dos\s+Servi[cç]os\s*\(R\$\)', re.IGNORECASE)
+
+    def _nfse_cpqd_camacari_ff(self, texto: Optional[str] = None) -> bool:
+        """NFS-e CPqD de Camaçari/BA emitida pela F&F (CNPJ 13.398.812/0001-89).
+
+        Achado real 2026-12-23: pág. 46 de "Notas_Fiscais_Recebidas_11.2026_-_
+        Guarajuba_Suites.pdf", NFS-e nº 5571, F & F COMERCIO E SERV DE
+        TELECOMUNICACAO E SEG ELETRONICA LTDA - ME -> PH GESTAO E CONSULTORIA
+        S A, R$ 1.241,60 (locação de CFTV, escaneada). O CNPJ da F&F roteava a
+        página para `LAYOUT_FF_LOCACAO` (fatura de locação, prestador fixo),
+        antes da marca de Camaçari: tomador sentinela, valores zerados, código
+        "FATURA". Exige o CNPJ da F&F + as três âncoras da grade CPqD (rodapé
+        "CPqD - Gestão Pública", bloco "TOMADOR DE SERVIÇOS" seguido de
+        "Nome/Razão Social:" e o rótulo "Valor dos Serviços (R$)"), ausentes da
+        fatura de locação da F&F. Com ele a página segue para o Camaçari
+        escaneado, e os ajustes próprios desta nota (ver os chamadores) ficam
+        restritos a ela.
+        """
+        t = (self.raw_text if texto is None else texto) or ''
+        t = t.replace('\r\n', '\n')
+        return bool(self._FF_CNPJ.search(t)
+                    and self._CPQD_RODAPE.search(t)
+                    and self._CPQD_TOMADOR.search(t)
+                    and self._CPQD_GRADE.search(t))
+
+    _CPQD_TIPO_TRIB = re.compile(r'Tipo\s+de\s+tributa[çc][ãa]o\s*[:;]\s*([^\r\n]*)', re.IGNORECASE)
+
+    def _camacari_ff_tipo_tributacao(self, valores) -> List[str]:
+        """Lê o "Tipo de tributação" impresso da NFS-e CPqD da F&F (ver
+        `_nfse_cpqd_camacari_ff`) em vez de deixar `iss_retido` no default do
+        modelo. "A RECOLHER PELO PRESTADOR" -> ISS não retido (IssRetido 2,
+        sem ValorIssRetido); "RETIDO ..." -> retido. Sem leitura reconhecível,
+        mantém o valor atual e devolve um aviso para conferência.
+        Restrito a esta nota (o Camaçari escaneado validado não muda).
+        """
+        if valores is None or self.layout != LAYOUT_CAMACARI_3 or not self._nfse_cpqd_camacari_ff():
+            return []
+        m = self._CPQD_TIPO_TRIB.search(self.raw_text or '')
+        tipo = m.group(1) if m else ''
+        if re.search(r'A\s+RECOLHER\s+PELO\s+PRESTADOR', tipo, re.IGNORECASE):
+            valores.iss_retido = False
+            valores.valor_iss_retido = 0.0
+            return []
+        if re.search(r'\bRETID[OA]\b', tipo, re.IGNORECASE):
+            valores.iss_retido = True
+            return []
+        return ["Tipo de tributação não lido na nota - IssRetido mantido como não retido; confira"]
+
+    @staticmethod
+    def _camacari_ff_normalizar_endereco(ent: Entidade) -> Entidade:
+        """Trocas de glifo do OCR no endereço da NFS-e CPqD da F&F (ver
+        `_nfse_cpqd_camacari_ff`): "Nº: SIN" é o "S/N" impresso (a barra lida
+        como "I") e "LOJA O3" é "LOJA 03" (o zero lido como a letra "O"
+        colada a um dígito). Restrito a esta nota para não mexer no Camaçari
+        escaneado já validado."""
+        end = ent.endereco
+        if end is None:
+            return ent
+        if re.fullmatch(r'S\s*[I1l|/]\s*N', end.numero or '', re.IGNORECASE):
+            end.numero = 'S/N'
+        if end.complemento:
+            end.complemento = re.sub(r'(?<=\s)O(?=\d)', '0', end.complemento)
+        return ent
+
     def _camacari_impressa_erp(self, texto: Optional[str] = None) -> bool:
         """NFS-e CPqD de Camaçari/BA reimpressa pelo ERP do PRESTADOR.
 
@@ -1038,7 +1105,8 @@ class SPPdfExtractor:
         # completamente diferente da locação de CFTV; o título específico
         # dessa fatura tem prioridade sobre o CNPJ do emissor para não
         # roteá-la aqui por engano.
-        if re.search(r'13\.?398\.?812[/.]?0001-?89', t, re.IGNORECASE) and not re.search(r'NOTA\s+FISCAL\s+DE\s+FATURA\s+DE\s+SERVI[CÇ]O\s+DE\s+COMUNICA[CÇ][AÃ]O', t, re.IGNORECASE):
+        if re.search(r'13\.?398\.?812[/.]?0001-?89', t, re.IGNORECASE) and not re.search(r'NOTA\s+FISCAL\s+DE\s+FATURA\s+DE\s+SERVI[CÇ]O\s+DE\s+COMUNICA[CÇ][AÃ]O', t, re.IGNORECASE) \
+                and not self._nfse_cpqd_camacari_ff(t):
             return LAYOUT_FF_LOCACAO
         if re.search(r'CPE BAHIA|cpe tecnologia', t, re.IGNORECASE):
             return LAYOUT_CPE_LOCACAO
@@ -1631,7 +1699,8 @@ class SPPdfExtractor:
         # completamente diferente da locação de CFTV; o título específico
         # dessa fatura tem prioridade sobre o CNPJ do emissor para não
         # roteá-la aqui por engano.
-        if re.search(r'13\.?398\.?812[/.]?0001-?89', t, re.IGNORECASE) and not re.search(r'NOTA\s+FISCAL\s+DE\s+FATURA\s+DE\s+SERVI[CÇ]O\s+DE\s+COMUNICA[CÇ][AÃ]O', t, re.IGNORECASE):
+        if re.search(r'13\.?398\.?812[/.]?0001-?89', t, re.IGNORECASE) and not re.search(r'NOTA\s+FISCAL\s+DE\s+FATURA\s+DE\s+SERVI[CÇ]O\s+DE\s+COMUNICA[CÇ][AÃ]O', t, re.IGNORECASE) \
+                and not self._nfse_cpqd_camacari_ff(t):
             return LAYOUT_FF_LOCACAO
         if re.search(r'CPE BAHIA|cpe tecnologia', t, re.IGNORECASE):
             return LAYOUT_CPE_LOCACAO
@@ -2018,6 +2087,15 @@ class SPPdfExtractor:
             # Campo "Competência MM/AAAA" impresso (Ribeirão Pires/Ginfes).
             mes, ano = _rp_campos.competencia.split('/')
             return datetime(int(ano), int(mes), 1)
+
+        if layout == LAYOUT_CAMACARI_3 and self._nfse_cpqd_camacari_ff():
+            # NFS-e CPqD da F&F (ver `_nfse_cpqd_camacari_ff`): competência =
+            # mês da "Data da prestação do serviço" impressa, dia 01 (convenção
+            # do projeto para competência). Sem leitura, segue o fluxo comum.
+            m = re.search(r'Data\s+da\s+presta[çc][ãa]o\s+do\s+servi[çc]o\s*:\s*(\d{2})/(\d{2})/(\d{4})',
+                          t, re.IGNORECASE)
+            if m and 1 <= int(m.group(2)) <= 12:
+                return datetime(int(m.group(3)), int(m.group(2)), 1)
 
         if layout in _LAYOUTS_NOTA_LOCACAO:
             # A nota de locação não imprime competência (o "PERÍODO" da
@@ -5618,6 +5696,14 @@ class SPPdfExtractor:
             # dígitos, na mesma família de rótulos "... serviço:"). Retornamos os
             # 4 dígitos significativos (0713), padrão dos demais layouts.
             m = re.search(r'Servi[çc]o\s*:\s*(0\d{5})\b', t)
+            if m and self.layout == LAYOUT_CAMACARI_3 and self._nfse_cpqd_camacari_ff() \
+                    and int(m.group(1)[-4:-2]) > 40:
+                # "Serviço: 009901 - LOCAÇÃO DE BENS MÓVEIS" (NFS-e CPqD da
+                # F&F): "9901" não é item da LC 116 (grupo > 40; locação de
+                # bens móveis era o 3.01, vetado) -> "0000" + aviso em
+                # `parse`, a MESMA convenção do "9901" do Camaçari/SISLOC e da
+                # CPqD reimpressa pelo ERP. Restrito a esta nota.
+                return "0000"
             if m:
                 return m.group(1)[-4:]
             # "S" inicial comido pelo OCR no começo da linha ("erviço: 001703
@@ -5913,7 +5999,10 @@ class SPPdfExtractor:
             if m_cnae:
                 return m_cnae.group(1)[-4:] + m_cnae.group(2) + m_cnae.group(3)
 
-        if self.layout == LAYOUT_CAMACARI and self._camacari_impressa_erp():
+        if (self.layout == LAYOUT_CAMACARI and self._camacari_impressa_erp()) or (
+                self.layout == LAYOUT_CAMACARI_3 and self._nfse_cpqd_camacari_ff()):
+            # NFS-e CPqD da F&F escaneada (ver `_nfse_cpqd_camacari_ff`):
+            # "CNAE: 7739-0/99 - ALUGUEL DE OUTRAS MÁQUINAS..." — mesmo padrão.
             # NFS-e CPqD reimpressa pelo ERP: "CNAE - 7739-0/99 - ALUGUEL DE
             # OUTRAS MÁQUINAS..." (subclasse "NNNN-N/NN"). Restrito à variante
             # ERP: o CPqD digital/escaneado segue sem CNAE, como antes.
@@ -6974,6 +7063,8 @@ class SPPdfExtractor:
             # já extraída no documento) se AMBOS falharem.
             ent = self._extrair_entidade_camacari3(is_prestador)
             if ent is not None:
+                if self._nfse_cpqd_camacari_ff():
+                    ent = self._camacari_ff_normalizar_endereco(ent)
                 return ent
             ent = self._extrair_entidade_camacari2(is_prestador)
             if ent is not None:
@@ -28393,6 +28484,8 @@ class SPPdfExtractor:
             aliquota_acima_teto = valores.aliquota
             valores.aliquota = 0.0
 
+        avisos_tipo_trib = self._camacari_ff_tipo_tributacao(valores)
+
         discriminacao = self._extrair_discriminacao()
         servico_codigo = self._extrair_codigo_servico()
 
@@ -28537,17 +28630,20 @@ class SPPdfExtractor:
             avisos.extend(a for a in self._saubara_campos().avisos if a not in avisos)
         if self.layout in _LAYOUTS_NOTA_LOCACAO:
             avisos.extend(a for a in self._nota_loc_campos().avisos if a not in avisos)
-        if self.layout == LAYOUT_CAMACARI and self._camacari_impressa_erp() \
+        if ((self.layout == LAYOUT_CAMACARI and self._camacari_impressa_erp())
+                or (self.layout == LAYOUT_CAMACARI_3 and self._nfse_cpqd_camacari_ff())) \
                 and servico_codigo == "0000":
             m_cod_mun = re.search(
                 r'C[óo]digo\s+de\s+tributa[çc][ãa]o\s+municipal\s*:\s*([^\n]+)',
-                self.raw_text, re.IGNORECASE)
+                self.raw_text, re.IGNORECASE) or re.search(
+                r'Servi[çc]o\s*:\s*(0\d{5}\s*-[^\r\n]+)', self.raw_text, re.IGNORECASE)
             impresso = m_cod_mun.group(1).strip() if m_cod_mun else "não impresso"
             avisos.append(
                 f"Código de tributação municipal impresso ({impresso}) não é item da "
                 "LC 116/2003 - ItemListaServico/CodigoTributacaoMunicipio mantidos como "
                 "\"0000\" (mesma convenção do 9901 de Camaçari/SISLOC); classificar o "
                 "serviço manualmente")
+        avisos.extend(avisos_tipo_trib)
         avisos.extend(avisos_flash)
         avisos.extend(a for a in avisos_boleto if a not in avisos)
         if self.layout == LAYOUT_TELECOM_COMUNICACAO:
