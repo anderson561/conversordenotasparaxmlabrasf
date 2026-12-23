@@ -52,6 +52,10 @@ _TIPOS_VIA = (
     'RUA', 'AVENIDA', 'AV', 'ALAMEDA', 'TRAVESSA', 'TV', 'PRACA', 'PRAÇA', 'PCA', 'ESTRADA',
     'EST', 'RODOVIA', 'ROD', 'LARGO', 'LOTEAMENTO', 'LOT', 'VIA', 'BECO', 'VILA', 'CONJUNTO',
     'CONJ', 'QUADRA', 'FAZENDA', 'SITIO', 'SÍTIO', 'PARQUE', 'CAMINHO', 'BR', 'LADEIRA',
+    # "R" = Rua abreviada ("R Z EVANGELINA SIQUEIRA DIAS", tomador das NFS-e
+    # INFRATECH nº 2026000001150/1151). A borda que corta "RUA" deixa o FIM
+    # da palavra ("UA"), nunca o "R" sozinho.
+    'R',
 )
 
 _MARCAS_TEMPLATE = (
@@ -274,6 +278,79 @@ def descricao_sem_inicio_cortado(linhas: Sequence[str]) -> List[str]:
     return saida
 
 
+def cabecalho_emissao(texto: str) -> Optional[Dict[str, object]]:
+    """Linha de valores do cabecalho "Emissao | Periodo de Competencia |
+    Municipio de Prestacao do Servico": "14/12/2026 08:39:20 12/2026
+    Lajedinho - BA". A data+hora SEGUIDA da competencia MM/AAAA (o
+    "Visualizado em: ..." do rodape e o "Vencimento" da descricao nao tem
+    competencia ao lado). None se a linha nao foi lida inteira."""
+    from datetime import datetime
+    m = re.search(r'^\W{0,3}(\d{2})/(\d{2})/(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{2})/(\d{4})\b[ \t]*(.*)$',
+                  texto or '', re.MULTILINE)
+    if not m:
+        return None
+    dia, mes, ano, hh, mi, ss, mes_c, ano_c, resto = m.groups()
+    try:
+        emissao = datetime(int(ano), int(mes), int(dia), int(hh), int(mi), int(ss))
+        competencia = datetime(int(ano_c), int(mes_c), 1)
+    except ValueError:
+        return None
+    mm = re.match(r'([A-Za-zÀ-ú][A-Za-zÀ-ú .\'-]*?)\s+-\s+([A-Z]{2})\b', resto.strip())
+    municipio, uf = (mm.group(1).strip(), mm.group(2)) if mm and mm.group(2) in UFS_BRASIL else ('', '')
+    return {'emissao': emissao, 'competencia': competencia, 'municipio': municipio, 'uf': uf}
+
+
+def municipio_exigibilidade(texto: str, municipio_prestacao: str) -> bool:
+    """"Exigibilidade do ISS: Exigivel em <municipio>" confirma o municipio de
+    prestacao lido no cabecalho (mesmo nome, sem acento/caixa)."""
+    if not municipio_prestacao:
+        return False
+    m = re.search(r'Exig[ií]vel\s+em\s+([^\n]+)', texto or '', re.IGNORECASE)
+    if not m:
+        return False
+    alvo = sem_acento(municipio_prestacao).upper()
+    lido = re.sub(r'\s+', ' ', sem_acento(m.group(1))).upper().strip()
+    return lido == alvo or lido.startswith(alvo + ' ')
+
+
+# Subitens da LC 116/2003 conferidos em notas reais deste template (texto
+# oficial do subitem, como o template o imprime logo apos o codigo). Nao e a
+# lista completa: serve so para conferir um codigo cuja borda foi cortada.
+_SUBITENS_LC116 = {
+    '0719': 'Acompanhamento e fiscalizacao da execucao de obras de engenharia, arquitetura e urbanismo',
+}
+
+
+def item_lc116_conferido(linhas: Sequence[str]) -> Optional[Tuple[str, bool]]:
+    """(codigo, completado) do item da LC 116 na linha "<nnnn> - <descricao
+    oficial do subitem>". So quando a descricao impressa e o texto oficial de
+    um subitem conhecido E os 3 ultimos digitos lidos sao os dele: a borda
+    esquerda do scan torto corta o 1o digito ("0719" lido "9719"/"2719" -
+    INFRATECH nº 2026000001151). `completado` = o 1o digito lido divergia."""
+    for linha in linhas:
+        m = re.search(r'(\d{4})\s+-\s+(.+)$', linha or '')
+        if not m:
+            continue
+        lido, desc = m.group(1), re.sub(r'\s+', ' ', sem_acento(m.group(2))).lower()
+        for codigo, oficial in _SUBITENS_LC116.items():
+            oficial_n = sem_acento(oficial).lower()
+            prefixo = desc[:len(oficial_n)]
+            if difflib.SequenceMatcher(None, prefixo, oficial_n).ratio() >= 0.95 and lido[-3:] == codigo[-3:]:
+                return codigo, lido != codigo
+    return None
+
+
+_RE_RESIDUO_BORDA = re.compile(r'^[\'"`*“”‘’«»,.:;|!]+(?=[A-Za-zÀ-ú])')
+
+
+def sem_residuo_de_borda(linha: str) -> Tuple[str, bool]:
+    """(linha, cortada). O fiapo da 1a letra cortada pela borda esquerda do
+    scan vira um sinal solto no OCR ("'restacao", "“axa", "*encimento"): o
+    sinal sai, a letra cortada NAO e completada."""
+    limpa = _RE_RESIDUO_BORDA.sub('', (linha or '').strip())
+    return limpa, limpa != (linha or '').strip()
+
+
 def parse_valor_br(s: str) -> float:
     return float(s.replace('.', '').replace(',', '.'))
 
@@ -303,18 +380,99 @@ def _render(page, zoom: float, angle: int):
     return img.convert('L')
 
 
+# --------------------------------------------------------------------------
+# Correcao do scan integro INCLINADO (achado real 2026-12-17, INFRATECH nº
+# 2026000001150/1151 -> SINAL CONSTRUTORA): folha alimentada torta (+1,20 e
+# +1,55 graus) e um risco vertical de sujeira do vidro do scanner atravessando
+# a pagina inteira. Os recortes sao faixas horizontais: com a folha torta a
+# ponta direita da linha (municipio/UF do endereco) sai da faixa, e o risco
+# sobre o "3" de "1.381,62" faz o Tesseract ler "1.881,62" em toda leitura.
+#
+# A inclinacao e MEDIDA em cada pagina (perfil de projecao horizontal, ~0,1 s
+# a 1x), nao tirada de uma tabela de angulos "comuns": no corpus as paginas
+# escaneadas vao de -1,05 a +2,50 graus sem agrupamento por emissor/layout, e
+# um angulo guardado errado entortaria uma pagina reta. Medido x OCR de
+# pagina inteira (~25-35 s), tabela nao economizaria nada relevante.
+# --------------------------------------------------------------------------
+
+INCLINACAO_MINIMA = 0.3   # graus; abaixo disso a pagina segue como sempre
+INCLINACAO_MAXIMA = 3.0
+
+
+def estimar_inclinacao(img) -> float:
+    """Angulo (graus, sentido anti-horario do PIL) que deixa as linhas de texto
+    na horizontal: maximiza a variancia do perfil de projecao horizontal.
+    Busca grossa (0,25) e refinamento (0,05) em +-3 graus."""
+    import numpy as np
+    from PIL import Image
+    base = Image.fromarray((np.asarray(img.convert('L')) < 160).astype('uint8') * 255)
+
+    def _score(a: float) -> float:
+        rot = base.rotate(a, resample=Image.NEAREST, fillcolor=0)
+        return float(np.asarray(rot, dtype='float32').sum(axis=1).var())
+
+    passos = int(INCLINACAO_MAXIMA / 0.25)
+    grosso = max((_score(i * 0.25), i * 0.25) for i in range(-passos, passos + 1))[1]
+    fino = max((_score(grosso + j * 0.05), grosso + j * 0.05) for j in range(-5, 6))[1]
+    return round(fino, 2)
+
+
+def colunas_de_risco_vertical(img, fracao: float = 0.6) -> List[int]:
+    """Colunas escuras em mais de `fracao` da altura da pagina inteira: risco
+    vertical do scanner (nenhum fio impresso do template chega perto disso -
+    as grades sao horizontais; o texto mais denso fica abaixo de 0,4)."""
+    import numpy as np
+    escuro = np.asarray(img.convert('L')) < 160
+    return [int(c) for c in np.where(escuro.mean(axis=0) > fracao)[0]]
+
+
+def sem_riscos_verticais(img, colunas: Sequence[int]):
+    """Branqueia as colunas do risco (+-1 px de folga)."""
+    if not colunas:
+        return img
+    import numpy as np
+    from PIL import Image
+    arr = np.asarray(img.convert('L')).copy()
+    for c in colunas:
+        arr[:, max(0, c - 1):c + 2] = 255
+    return Image.fromarray(arr)
+
+
+def eh_scan_integro(texto_base: str) -> bool:
+    """O OCR de pagina inteira leu o cabecalho "DESCRICAO DOS SERVICOS" sem
+    corte de borda: scan integro (nao a foto de celular cortada do template
+    original). Mesmo criterio do marcador DESC_CORTADO 0, no texto base."""
+    return bool(re.search(r'\bDESCRI[ÇC][ÃA]O\s+DOS\s+SERVI[ÇC]OS', texto_base or ''))
+
+
 class _Pagina:
     """Pagina + orientacao ja corrigida, com cache de renders por zoom (o mesmo
-    zoom e reaproveitado entre recortes - renderizar domina o custo)."""
+    zoom e reaproveitado entre recortes - renderizar domina o custo).
 
-    def __init__(self, page, angle: int) -> None:
+    `inclinacao`/`riscos` (modo corrigido do scan integro inclinado): cada
+    render tem o risco vertical branqueado e depois e desentortado. Com os
+    dois zerados o render e o de sempre, byte a byte."""
+
+    def __init__(self, page, angle: int, inclinacao: float = 0.0, riscos: bool = False) -> None:
         self.page = page
         self.angle = angle
+        self.inclinacao = inclinacao
+        self.riscos = riscos
         self._cache: Dict[float, object] = {}
+
+    @property
+    def corrigida(self) -> bool:
+        return bool(self.inclinacao or self.riscos)
 
     def render(self, zoom: float):
         if zoom not in self._cache:
-            self._cache[zoom] = _render(self.page, zoom, self.angle)
+            img = _render(self.page, zoom, self.angle)
+            if self.riscos:
+                img = sem_riscos_verticais(img, colunas_de_risco_vertical(img))
+            if self.inclinacao:
+                _, _, Image = _ocr_libs()
+                img = img.rotate(self.inclinacao, resample=Image.BICUBIC, fillcolor=255)
+            self._cache[zoom] = img
         return self._cache[zoom]
 
 
@@ -412,6 +570,22 @@ def _sufixo_cnpj_da_linha(pg, palavras, token_cep, y_piso) -> Optional[str]:
     return _voto_distinto_zoom(candidatos)
 
 
+def _municipio_uf_da_cauda(cauda: str, tolerante: bool = False) -> Optional[Tuple[str, str]]:
+    """(municipio, UF) do fim da linha de endereco ("... - Pojuca - BA").
+
+    Padrao: "- <municipio> - <UF>" no FIM da leitura. `tolerante` (modo
+    corrigido do scan inclinado): o risco vertical do scanner a direita vira
+    lixo depois da UF ("- Pojuca - BA | E]") - vale o ULTIMO "- <mun> - <UF>"
+    com UF valida seguida de fronteira de palavra."""
+    cauda = (cauda or '').strip()
+    rx = r'-\s*([A-Za-zÀ-ú][A-Za-zÀ-ú ]{2,40}?)\s*-\s*([A-Z]{2})'
+    if not tolerante:
+        mm = re.search(rx + r'\s*$', cauda)
+        return (mm.group(1).strip(), mm.group(2)) if mm and mm.group(2) in UFS_BRASIL else None
+    achados = [m for m in re.finditer(rx + r'(?![A-Za-zÀ-ú])', cauda) if m.group(2) in UFS_BRASIL]
+    return (achados[-1].group(1).strip(), achados[-1].group(2)) if achados else None
+
+
 def _recorte_enderecos_e_cnpjs(pg, palavras) -> List[str]:
     saida: List[str] = []
     ancora_prest = [p for p in palavras if p['t'] == 'PRESTADOR']
@@ -441,9 +615,9 @@ def _recorte_enderecos_e_cnpjs(pg, palavras) -> List[str]:
             for b in prefixos))
         caudas: Counter = Counter()
         for _, c, cauda in leituras:
-            mm = re.search(r'-\s*([A-Za-zÀ-ú][A-Za-zÀ-ú ]{2,40}?)\s*-\s*([A-Z]{2})\s*$', cauda.strip())
-            if c == cep and mm and mm.group(2) in UFS_BRASIL:
-                caudas[f'{mm.group(1).strip()}|{mm.group(2)}'] += 1
+            mm = _municipio_uf_da_cauda(cauda, tolerante=pg.corrigida)
+            if c == cep and mm:
+                caudas[f'{mm[0]}|{mm[1]}'] += 1
         municipio, uf = '', ''
         if caudas and caudas.most_common(1)[0][1] >= 2:
             municipio, uf = caudas.most_common(1)[0][0].split('|')
@@ -561,7 +735,8 @@ def _recorte_descricao(pg, palavras) -> List[str]:
 
 _ROTULOS_GRADE = {
     'FED': re.compile(r'\bINSS\b.*\bIR\b', re.IGNORECASE),
-    'VAL': re.compile(r'Valor\s+dos\s+Servi', re.IGNORECASE),
+    # "alor": a borda esquerda do scan torto corta o "V" (INFRATECH nº 1151).
+    'VAL': re.compile(r'alor\s+dos\s+Servi', re.IGNORECASE),
     'IBS': re.compile(r'Valor\s+Total', re.IGNORECASE),
 }
 
@@ -606,6 +781,14 @@ def _campos_da_grade(chave: str, linha: str) -> Dict[str, str]:
     elif chave == 'VAL' and len(toks) >= 7 and all(_m(i) for i in range(7)):
         campos = {'servicos': toks[0], 'deducoes': toks[1], 'desc_cond': toks[2],
                   'desc_incond': toks[3], 'bc': toks[4], 'aliquota': toks[5], 'iss': toks[6]}
+    elif chave == 'VAL' and len(toks) >= 7 and all(_m(i) for i in range(6)):
+        # "ISS (R$)" impresso "*****" (lixo no OCR, 1+ tokens) e o valor, se
+        # houver, na ULTIMA celula "ISS Retido (R$)" (achado real 2026-12-17,
+        # INFRATECH nº 2026000001151: "1.490,00 0,00 0,00 0,00 1.490,00 5,00
+        # asas ago 74,50"). Ancorado nos extremos como a grade FED.
+        campos = {'servicos': toks[0], 'deducoes': toks[1], 'desc_cond': toks[2],
+                  'desc_incond': toks[3], 'bc': toks[4], 'aliquota': toks[5],
+                  'iss_retido': _m(-1) if len(toks) >= 8 else None}
     elif chave == 'IBS' and len(toks) >= 2:
         campos = {'liquido': _m(-2)}
     else:
@@ -635,7 +818,9 @@ _CAMPOS_IDENTIDADE = ('servicos', 'liquido', 'inss', 'ir', 'pcc', 'outras', 'des
 
 
 def resolver_valores_grade(fontes: Sequence[Tuple[str, Dict[str, str]]],
-                           descricao: Sequence[str] = ()) -> Tuple[Optional[Dict[str, object]], List[str]]:
+                           descricao: Sequence[str] = (),
+                           celulas_iss_retido: Sequence[Tuple[str, str]] = ()
+                           ) -> Tuple[Optional[Dict[str, object]], List[str]]:
     """Valores das grades TRIBUTOS FEDERAIS / VALORES por votacao + conferencia.
 
     `fontes`: [(nome da leitura, {FED|VAL|IBS: linha})] - pagina inteira e
@@ -650,12 +835,21 @@ def resolver_valores_grade(fontes: Sequence[Tuple[str, Dict[str, str]]],
     mesma identidade (ISS deduzido do liquido ou nao). B.C./Aliquota/ISS:
     votados e aceitos so se B.C. x Aliquota = ISS e Aliquota <= 5% (LC 116,
     art. 8o). Sem combinacao unica -> (None, avisos): o chamador mantem o
-    caminho antigo (sentinela + aviso)."""
+    caminho antigo (sentinela + aviso).
+
+    ISS (R$) impresso "*****" com o valor na celula "ISS Retido (R$)"
+    (`celulas_iss_retido`: [(nome da leitura, valor)] do recorte dedicado,
+    somadas as leituras da linha VALORES): vale a UNICA leitura (>= 2 fontes)
+    igual a B.C. x Aliquota, e o ISS e retido - o Liquido ainda precisa fechar
+    com ele deduzido."""
     votos: Dict[str, Dict[str, set]] = {}
     for nome, linhas in fontes:
         for chave, linha in (linhas or {}).items():
             for campo, valor in _campos_da_grade(chave, linha).items():
                 votos.setdefault(campo, {}).setdefault(valor, set()).add(nome)
+    for nome, valor in celulas_iss_retido:
+        if _RE_MONEY.match(valor or ''):
+            votos.setdefault('iss_retido', {}).setdefault(valor, set()).add(nome)
     texto_desc = '\n'.join(descricao)
     for campo, rx in _RE_DESC_VALORES.items():
         m = rx.search(texto_desc)
@@ -664,6 +858,13 @@ def resolver_valores_grade(fontes: Sequence[Tuple[str, Dict[str, str]]],
 
     avisos: List[str] = []
     bc, aliq, iss = (_vencedor(votos.get(c, {})) for c in ('bc', 'aliquota', 'iss'))
+    iss_retido_impresso = False
+    if not iss and votos.get('iss_retido') and bc and aliq and parse_valor_br(aliq) <= 5.0:
+        esperado = round(parse_valor_br(bc) * parse_valor_br(aliq) / 100.0, 2)
+        conferidos = [v for v, f in votos['iss_retido'].items()
+                      if len(f) >= 2 and abs(parse_valor_br(v) - esperado) < 0.011]
+        if len(conferidos) == 1:
+            iss, iss_retido_impresso = conferidos[0], True
     iss_ok = bool(bc and aliq and iss) and parse_valor_br(aliq) <= 5.0 and abs(
         round(parse_valor_br(bc) * parse_valor_br(aliq) / 100.0, 2) - parse_valor_br(iss)) < 0.011
     if not iss_ok:
@@ -678,7 +879,7 @@ def resolver_valores_grade(fontes: Sequence[Tuple[str, Dict[str, str]]],
     for combo in itertools.product(*candidatos):
         v = dict(zip(_CAMPOS_IDENTIDADE, (parse_valor_br(x) for x in combo)))
         retencoes = v['inss'] + v['ir'] + v['pcc'] + v['outras'] + v['desc_cond'] + v['desc_incond']
-        for retido in ((False, True) if iss else (False,)):
+        for retido in ((True,) if iss_retido_impresso else (False, True) if iss else (False,)):
             esperado = v['servicos'] - retencoes - (parse_valor_br(iss) if retido else 0.0)
             if abs(esperado - v['liquido']) < 0.005:
                 fechadas.append((combo, retido))
@@ -722,13 +923,21 @@ def _linhas_esquerdas(img, zoom: float, y0: float, gap: float = 260.0) -> List[T
     return saida
 
 
+def _rotulo_tributos(token: str, tolerante: bool = False) -> bool:
+    """Rotulo "TRIBUTOS" (FEDERAIS). `tolerante` (modo corrigido): a borda
+    esquerda do scan torto corta/borra o "T" ("FRIBUTOS", "RIBUTOS")."""
+    if token == 'TRIBUTOS':
+        return True
+    return tolerante and bool(re.fullmatch(r'[A-Z]?RIBUTOS', token))
+
+
 def _recorte_descricao_scan(pg, palavras) -> List[str]:
     """Descricao do scan integro: linhas votadas entre zooms (>= 2 zooms
     distintos), cortando o carimbo manuscrito a direita. Linha sem consenso
     (residuo do carimbo/bordas da tabela) fica de fora; linha aceita com
     leituras divergentes vira marcador DESCSCAN_DIVERGENTE (aviso no extrator)."""
     cab = [p for p in palavras if re.match(r'DESCRI', p['t'])]
-    fim = [p for p in palavras if p['t'] == 'TRIBUTOS']
+    fim = [p for p in palavras if _rotulo_tributos(p['t'], pg.corrigida)]
     if not cab or not fim:
         return []
     y0 = cab[0]['top'] + cab[0]['h'] + 2
@@ -768,7 +977,7 @@ def _recorte_descricao_scan(pg, palavras) -> List[str]:
 def _recorte_grades(pg, palavras) -> List[str]:
     """Linhas de valores das grades TRIBUTOS FEDERAIS / VALORES em 3 zooms
     (`FEIRANAC_GRADE_<FED|VAL|IBS>: <zoom>|<linha>`), votadas no extrator."""
-    trib = [p for p in palavras if p['t'] == 'TRIBUTOS']
+    trib = [p for p in palavras if _rotulo_tributos(p['t'], pg.corrigida)]
     if not trib:
         return []
     y0 = trib[0]['top'] - 5
@@ -781,6 +990,94 @@ def _recorte_grades(pg, palavras) -> List[str]:
     return saida
 
 
+def _recorte_iss_retido(pg, palavras) -> List[str]:
+    """Celula "ISS Retido (R$)" da grade VALORES, relida sozinha em 5 zooms
+    (`FEIRANAC_ISS_RETIDO: <zoom>|<valor>`). Na leitura da linha inteira o
+    "*****" da celula vizinha "ISS (R$)" contamina a leitura (achado real,
+    INFRATECH nº 2026000001150: "dic si TUAS" no lugar de "***** 77,75");
+    isolada, binarizada e com margem branca, a celula sai limpa; o modelo
+    `por` troca "77,75" por "77,15" em 4 de 5 zooms, o `eng` com whitelist de
+    digitos le "77,75" nos 5 (medido nas duas notas, com e sem a correcao de
+    inclinacao). Votada e conferida no extrator."""
+    _, pytesseract, _ = _ocr_libs()
+    from PIL import ImageOps
+    rotulos = []
+    for i, p in enumerate(palavras):
+        if p['t'] != 'Retido' or i == 0:
+            continue
+        ant = palavras[i - 1]
+        if re.fullmatch(r'I?[S$5]{2}', ant['t']) and abs(ant['top'] - p['top']) <= 15:
+            rotulos.append(p)
+    if not rotulos:
+        return []
+    r = max(rotulos, key=lambda p: p['top'])
+    saida: List[str] = []
+    for zoom in (3.0, 3.5, 4.0, 4.5, 5.0):
+        img = _banda(pg, zoom, 3.0, r['l'] - 0.3 * r['w'], r['top'] + 1.3 * r['h'],
+                     r['l'] + 2.4 * r['w'], r['top'] + 4.2 * r['h'])
+        img = ImageOps.expand(img.point(lambda v: 255 if v > 170 else 0), 20, fill=255)
+        lido = pytesseract.image_to_string(
+            img, lang='eng', config='--psm 7 -c tessedit_char_whitelist=0123456789,.').strip()
+        if _RE_MONEY.match(lido):
+            saida.append(f'FEIRANAC_ISS_RETIDO: {zoom}|{lido}')
+    return saida
+
+
+_RE_FONE = re.compile(r'\(\d{2}\)\s*\d{4,5}-\d{4}')
+
+
+def _recorte_contatos(pg, palavras) -> List[str]:
+    """Fone/Fax do prestador e do tomador (celula abaixo de cada rotulo
+    "Fone/Fax"), votado entre zooms distintos (`FEIRANAC_FONE_<PREST|TOM>`)."""
+    ancora_prest = [p for p in palavras if p['t'] == 'PRESTADOR']
+    ancora_tom = [p for p in palavras if p['t'] == 'TOMADOR']
+    if not ancora_prest or not ancora_tom:
+        return []
+    y_prest = min(p['top'] for p in ancora_prest)
+    y_tom = min(p['top'] for p in ancora_tom if p['top'] > y_prest) if any(
+        p['top'] > y_prest for p in ancora_tom) else None
+    if y_tom is None:
+        return []
+    rotulos = sorted((p for p in palavras if re.fullmatch(r'Fone/?Fax', p['t']) and p['top'] > y_prest),
+                     key=lambda p: p['top'])
+    saida: List[str] = []
+    for papel, y0, y1 in (('PREST', y_prest, y_tom), ('TOM', y_tom, None)):
+        no_bloco = [p for p in rotulos if p['top'] > y0 and (y1 is None or p['top'] < y1)]
+        if not no_bloco:
+            continue
+        r = no_bloco[0]
+        candidatos: List[Tuple[float, str]] = []
+        for zoom in (3.0, 3.5, 4.0):
+            img = _banda(pg, zoom, 3.0, r['l'] - 0.3 * r['w'], r['top'] + r['h'],
+                         r['l'] + 2.6 * r['w'], r['top'] + 3.4 * r['h'])
+            m = _RE_FONE.search(_ler(img, 7))
+            if m:
+                candidatos.append((zoom, re.sub(r'\)\s*', ') ', m.group(0))))
+        fone = _voto_distinto_zoom(candidatos)
+        if fone:
+            saida.append(f'FEIRANAC_FONE_{papel}: {fone}')
+    return saida
+
+
+def _pagina_para_recortes(page, angle: int, texto_base: str) -> _Pagina:
+    """Pagina dos recortes. Modo corrigido (inclinacao medida + risco vertical
+    branqueado) SO no scan integro com inclinacao >= INCLINACAO_MINIMA ou com
+    risco vertical do scanner; qualquer outra pagina (a foto cortada do
+    template original, o scan reto e limpo) segue com o render de sempre."""
+    if not eh_scan_integro(texto_base):
+        return _Pagina(page, angle)
+    try:
+        img = _render(page, 1.0, angle)
+        inclinacao = estimar_inclinacao(img)
+        riscos = bool(colunas_de_risco_vertical(img))
+    except (OSError, ValueError, RuntimeError, ImportError) as exc:
+        logger.warning('Feira NFS-e Nacional: estimativa de inclinacao indisponivel (%s)', exc)
+        return _Pagina(page, angle)
+    if abs(inclinacao) < INCLINACAO_MINIMA:
+        inclinacao = 0.0
+    return _Pagina(page, angle, inclinacao=inclinacao, riscos=riscos)
+
+
 def recortar_template(page, angle: int, texto_base: str) -> str:
     """Recortes dedicados do template; linhas sinteticas `FEIRANAC_*`.
 
@@ -789,7 +1086,9 @@ def recortar_template(page, angle: int, texto_base: str) -> str:
     saida: List[str] = []
     try:
         _ocr_libs()
-        pg = _Pagina(page, angle)
+        pg = _pagina_para_recortes(page, angle, texto_base)
+        if pg.corrigida:
+            saida.append(f'FEIRANAC_CORRECAO: inclinacao={pg.inclinacao:+.2f} riscos={int(pg.riscos)}')
         img_ref = pg.render(3.0)
         palavras = _palavras(img_ref)
         h_pagina = img_ref.size[1]
@@ -810,10 +1109,16 @@ def recortar_template(page, angle: int, texto_base: str) -> str:
     # Só no scan íntegro (cabeçalho da descrição lido inteiro): a foto cortada
     # do template original segue exatamente com os recortes acima.
     if scan_sem_corte(ler_marcadores('\n'.join(saida))):
-        for nome, leitor in (
+        leitores = [
             ('descricao scan', lambda: _recorte_descricao_scan(pg, palavras)),
             ('grades', lambda: _recorte_grades(pg, palavras)),
-        ):
+        ]
+        if pg.corrigida:
+            leitores += [
+                ('iss retido', lambda: _recorte_iss_retido(pg, palavras)),
+                ('contatos', lambda: _recorte_contatos(pg, palavras)),
+            ]
+        for nome, leitor in leitores:
             try:
                 saida.extend(leitor())
             except (OSError, ValueError, RuntimeError, IndexError, KeyError) as exc:
