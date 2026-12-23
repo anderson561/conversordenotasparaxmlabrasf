@@ -1226,6 +1226,23 @@ Suíte 1303 → **1320 verdes + 9 pulados**; 17 testes novos em `tests/test_danf
 
 Suíte 1320 → **1349 verdes + 9 pulados**; 29 testes novos em `tests/test_danfe_produto_nota35284.py` (texto real do pdfminer da nota 35284 + casos que não fecham).
 
+
+**⚠️ Ampliação (2026-12-23) — DANFE ESCANEADO da SOL E LUZ no formato "rótulo\nvalor" (NF-e nº 2.423, série 1, SOL E LUZ COMERCIO E SERVICOS EIRELI 17.974.034/0001-80, Salvador/BA → PH GESTAO E CONSULTORIA SA 25.311.856/0001-09, Camaçari/BA, R$ 206,76; `Notas_Fiscais_emitidas_e_recebidas_11.2026_-_PH_Gestao_SEDE.pdf` pág. 11):** a página já era detectada como `LAYOUT_DANFE_PRODUTO` pelo caminho OCR, mas `_parse_danfe_produto_ocr` espera o texto da nota nº 764 (rótulo e valor fundidos na mesma linha) e este DANFE sai do Tesseract caixa a caixa, "rótulo\nvalor". Só nNF, série, chave e infCpl saíam; emitente "Não Identificado", destinatário com CNPJ zerado, natOp "VENDA DE MERCADORIA", item "Produto" com NCM/CFOP 0, vNF 0 e modFrete 9.
+
+- **Gate restrito**: o CNPJ do emitente nas posições 6:20 da chave conferida no mod-11 (`danfe_sol_e_luz.eh_emitente`, mesmo racional de `_CNPJ_SETE_CONNECT`). Fora dele, `_parse_danfe_produto_ocr` segue idêntico; a página da SOL E LUZ vai para `_parse_danfe_produto_ocr_sol_e_luz`, que monta o `NfeProduto` a partir das funções puras de `src/extractors/danfe_sol_e_luz.py`.
+- **Emitente**: razão social pelo canhoto ("RECEBEMOS DE ... OS PRODUTOS", que o OCR emenda em "EIRELIOS"); endereço pelas linhas do letterhead antes de "DANFE" (`<logr>, <nº> <compl>`, bairro na linha acima de `<MUNICÍPIO> (<UF>)`, `CEP:`, `TELEFONE:`); IE pelo recorte genérico do letterhead.
+- **Natureza da operação**: a leitura de página inteira perde letras ("Rem de bem..."); vale a do recorte do letterhead, aceita só quando a de página inteira termina com o mesmo texto.
+- **Destinatário**: a página inteira funde as caixas ENDEREÇO e BAIRRO/DISTRITO ("...S PREMIUSGUARAJUBA MONTE GORDO"). O recorte `_ocr_recut_danfe_sol_e_luz` (ancorado nos rótulos por `image_to_data`, nunca frações fixas) relê as duas caixas isoladas; elas só são aceitas se, juntas, reconstroem exatamente a linha fundida — senão logradouro/bairro ficam no sentinela com aviso. Município pelo rótulo, fone e UF pela linha FONE/FAX (que o OCR põe depois de "CÁLCULO DO IMPOSTO").
+- **Cálculo do imposto**: linha 1 (5 colunas) do recorte genérico da grade; frete/seguro/desconto e IPI/aprox. tributos/total da nota pelos pares rótulo-valor da página inteira. "Outras despesas" não sai legível e só é aceita como zero quando a identidade contábil fecha sem ela; qualquer sobra invalida a grade (aviso).
+- **Item** (fonte miúda, o OCR varia de leitura para leitura): o recorte lê a linha do item em 5 escalas × 2 idiomas; código, NCM, origem+CST, CFOP, unidade e unitário/total são aceitos por **maioria** (≥ 3 leituras iguais, sem empate). Quantidade = total ÷ unitário, só se inteira e igual à quantidade do recorte numérico genérico ("UN 3 206,76"). Resultado: TN3472COMP, NCM 84439933, CFOP 5908, origem 7 + CST 41 (ICMS40), 3 × 68,92.
+- **Transporte**: transportadora "Nenhum", município SALVADOR/BA, modFrete pela palavra ao lado do dígito ("| - Dest." → 1), espécie, peso bruto 140,000 e líquido 0,000.
+- **Infcpl**: a quebra de linha da caixa no meio da palavra ("...pelo Simpl" / "es Nacional") é emendada sem espaço quando a linha anterior está cheia (≥ 60 caracteres).
+- **Sentinela + aviso**: descrição do item (nenhuma leitura atinge maioria — "P/DCPL" e "C1 P3 N4" saem diferentes a cada leitura; `xProd` "Produto"), quantidade de volumes (o "1" sai "|"; `qVol` omitido) e hora de emissão (não impressa no DANFE; `dhEmi` 00:00:00).
+- **Ponto fiscal registrado, não alterado**: as informações complementares dizem "Empresa optante pelo Simples Nacional", mas o DANFE imprime CST 41 (tabela do regime normal), não CSOSN. O XML segue o impresso (ICMS40, orig 7, CST 41) e o `NfeProdutoTransformer` mantém `CRT` 3 fixo para todo DANFE, como antes.
+- **Regressão** (corpus completo de `Notas\`, ABRASF e Conjunto de Dados, main × branch): só a pág. 11 do lote PH Gestão SEDE muda.
+
+Suíte 1999 → **2009 verdes + 22 pulados**; 10 testes novos em `tests/test_danfe_produto_escaneado_sol_e_luz_nf2423.py` (texto real do OCR da página 11, com os recortes).
+
 ---
 
 ## CT-e OS — Conhecimento de Transporte Eletrônico para Outros Serviços (Modelo 67) → XML CT-e

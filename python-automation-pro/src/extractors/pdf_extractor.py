@@ -34,6 +34,7 @@ from . import fatura_locacao_periodo as _fat_per
 from . import fatura_locacao_equipamentos as _fat_loc
 from . import localiza_fatura as _localiza
 from . import danfe_produto_texto as _danfe_txt
+from . import danfe_sol_e_luz as _danfe_sol_luz
 from . import ribeirao_pires_texto as _rp
 from . import natal_nfse as _natal
 from . import fortaleza_nfse_escaneada as _fort_esc
@@ -22991,6 +22992,14 @@ class SPPdfExtractor:
                         # contra qualquer outro regex do restante do texto.
                         marcador = "\n<<<DANFE_PRODUTO_RECUT>>>\n"
                         best_text = marcador.join([recut_emitente, recut_calculo, recut_desc, recut_num, best_text])
+                    # SOL E LUZ (gate pelo CNPJ do emitente na chave conferida
+                    # no mod-11 - achado real, NF-e nº 2.423): recortes extras
+                    # ANEXADOS ao fim, lidos só por
+                    # `_parse_danfe_produto_ocr_sol_e_luz`. Ver `danfe_sol_e_luz`.
+                    if _danfe_sol_luz.eh_emitente(_danfe_txt.localizar_chave_nfe55(best_text, self._dv_chave_nfe)):
+                        recut_sol = self._ocr_recut_danfe_sol_e_luz(page)
+                        if recut_sol:
+                            best_text = f"{best_text}\n{recut_sol}"
 
                 # DANFSe v2.0 (LAYOUT_NACIONAL_REFORMA) ESCANEADA - achado real
                 # 2026-10-21, nota nº 2600000000058, GERENCIAR TECNOLOGIA EM
@@ -23763,6 +23772,67 @@ class SPPdfExtractor:
             return texto_desc, texto_num
         except Exception:
             return '', ''
+
+    @staticmethod
+    def _ocr_recut_danfe_sol_e_luz(page) -> str:
+        """Recortes do DANFE escaneado da SOL E LUZ (ver `danfe_sol_e_luz`):
+        caixas ENDEREÇO e BAIRRO/DISTRITO do destinatário (fundidas numa
+        palavra só na leitura de página inteira) e a linha do item, em fonte
+        miúda, relida em 5 escalas x 2 idiomas para votação por maioria.
+        Âncoras pelas caixas de palavra do OCR (zoom 3), nunca frações fixas.
+        Aditivo: devolve '' em qualquer falha."""
+        try:
+            import io as _io
+            import pymupdf
+            import pytesseract
+            from PIL import Image, ImageOps
+
+            z0 = 3
+            pix0 = page.get_pixmap(matrix=pymupdf.Matrix(z0, z0))
+            img0 = Image.frombytes("RGB", (pix0.width, pix0.height), pix0.samples)
+            dados = pytesseract.image_to_data(img0, lang='por', output_type=pytesseract.Output.DICT)
+            textos = [w.strip().upper() for w in dados['text']]
+
+            def _idx(prefixo, depois=-1):
+                return next((i for i, w in enumerate(textos) if i > depois and w.startswith(prefixo)), None)
+
+            def _ler(x0, y0, x1, y1, zoom, lang, psm):
+                clip = pymupdf.Rect(x0 / z0, y0 / z0, x1 / z0, y1 / z0)
+                img = Image.open(_io.BytesIO(page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip).tobytes('png')))
+                img = ImageOps.expand(img.convert('L'), border=20, fill=255)
+                return pytesseract.image_to_string(img, lang=lang, config=f'--psm {psm}').strip()
+
+            endereco = bairro = ''
+            i_dest = _idx('DESTINAT')
+            i_end = _idx('ENDERE', i_dest) if i_dest is not None else None
+            i_bai = _idx('BAIRRO', i_end) if i_end is not None else None
+            i_cep = _idx('CEP', i_bai) if i_bai is not None else None
+            if None not in (i_end, i_bai, i_cep):
+                fundo = lambda i: dados['top'][i] + dados['height'][i] + 1  # noqa: E731
+                endereco = _ler(dados['left'][i_end] - 8, fundo(i_end), dados['left'][i_bai] - 3,
+                                fundo(i_end) + 34, 8, 'por', 7)
+                bairro = _ler(dados['left'][i_bai] - 3, fundo(i_bai), dados['left'][i_cep] - 6,
+                              fundo(i_bai) + 34, 8, 'por', 7)
+
+            leituras = []
+            i_dados = _idx('DADOS', _idx('TRANSPORTADOR') or -1)
+            i_cod = _idx('COD', i_dados) if i_dados is not None else None
+            i_qt = _idx('QUANT', i_cod) if i_cod is not None else None
+            if i_cod is not None and i_qt is not None:
+                x_cod, y_cod = dados['left'][i_cod], dados['top'][i_cod]
+                # 1ª palavra da coluna CÓD. abaixo do cabeçalho = topo da linha do item.
+                i_item = next((i for i, w in enumerate(textos) if w and dados['top'][i] > y_cod + 25
+                               and abs(dados['left'][i] - x_cod) < 20), None)
+                if i_item is not None:
+                    y0 = dados['top'][i_item] - 8
+                    for zoom in (4, 5, 6, 7, 8):
+                        for lang in ('eng', 'por'):
+                            leituras.append(_ler(x_cod - 16, y0, dados['left'][i_qt] + 240, y0 + 48, zoom, lang, 6))
+            if not (endereco or bairro or leituras):
+                return ''
+            return _danfe_sol_luz.serializar_recorte(endereco, bairro, leituras)
+        except Exception:
+            return ''
 
     @staticmethod
     def _dv_ean13(codigo12: str) -> str:
@@ -29712,6 +29782,151 @@ class SPPdfExtractor:
                     estrutural = janela
         return (estrutural, False) if estrutural else None
 
+    def _parse_danfe_produto_ocr_sol_e_luz(self, chave_acesso: str, letterhead: str, calculo_txt: str,
+                                           texto_num: str, t: str, endereco_recorte: str,
+                                           bairro_recorte: str, leituras_item: List[str]) -> NfeProduto:
+        """DANFE escaneado da SOL E LUZ COMERCIO E SERVICOS EIRELI - achado
+        real, NF-e nº 2.423 (pág. 11 do lote PH Gestão SEDE 11/2026). Cada
+        campo vem de `danfe_sol_e_luz`; o que não tem leitura confiável fica
+        no sentinela com aviso. Número/série saem da chave (mod-11)."""
+        sl = _danfe_sol_luz
+        avisos: List[str] = []
+
+        m = re.search(r'^\s*(\d{3}\.\d{3}[.,]\d{3})\s*$', t, re.MULTILINE)
+        numero = re.sub(r'\D', '', m.group(1)) if m else '00000000'
+        m = re.search(r'S[ÉE]RIE\s*:\s*(\d+)', t, re.IGNORECASE)
+        serie = m.group(1) if m else '1'
+        numero, serie = self._reconciliar_numero_serie_chave(chave_acesso, numero, serie, avisos)
+        numero = numero.lstrip('0') or '0'
+
+        natureza = sl.natureza_operacao(t, letterhead)
+        if not natureza:
+            natureza = "VENDA DE MERCADORIA"
+            avisos.append("Natureza da operação não identificada (usado \"VENDA DE MERCADORIA\") - conferir")
+        tipo = sl.tipo_operacao(t)
+        if tipo is None:
+            tipo = '1'
+            avisos.append("Tipo da operação (0-Entrada/1-Saída) não lido - usado 1, conferir")
+        prot, prot_data, prot_hora = sl.protocolo(t)
+        protocolo_data_hora = _parse_dmy(prot_data, prot_hora) if prot else None
+        if not prot:
+            avisos.append("Protocolo de autorização não encontrado")
+
+        ds = sl.datas(t)
+        data_emissao = _parse_dmy(ds['emissao']) if ds['emissao'] else None
+        if data_emissao is None:
+            data_emissao = datetime.now()
+            avisos.append("Data de emissão não encontrada (usando a data atual como fallback)")
+        elif data_emissao.strftime('%y%m') != chave_acesso[2:6]:
+            avisos.append(
+                f"Data de emissão lida ({data_emissao.strftime('%m/%Y')}) divergente do "
+                f"período da chave de acesso (20{chave_acesso[2:4]}/{chave_acesso[4:6]}) - conferir")
+        else:
+            avisos.append("Hora de emissão não impressa no DANFE - dhEmi com 00:00:00, conferir")
+        data_saida = _parse_dmy(ds['saida'], ds['hora_saida']) if ds['saida'] else None
+
+        # --- Emitente ---
+        e = sl.emitente(t, letterhead)
+        cnpj_emit = chave_acesso[6:20]
+        if not e['razao_social']:
+            avisos.append("Razão social do emitente não identificada")
+        if not e['municipio']:
+            avisos.append("Endereço do emitente não identificado")
+        cod_mun_emit = _ibge_resolver.extract_and_validate(e['municipio'] or '', e['uf'] or 'BA',
+                                                           city_hint=e['municipio'] or '', raw_doc_text=t)
+        emitente = EntidadeNfe(
+            cnpj_cpf=f"{cnpj_emit[:2]}.{cnpj_emit[2:5]}.{cnpj_emit[5:8]}/{cnpj_emit[8:12]}-{cnpj_emit[12:]}",
+            inscricao_estadual=e['inscricao_estadual'],
+            razao_social=e['razao_social'] or "Emitente Não Identificado",
+            endereco=Endereco(
+                logradouro=e['logradouro'] or "Não informado", numero=e['numero'] or "S/N",
+                complemento=e['complemento'], bairro=e['bairro'] or "", codigo_municipio=cod_mun_emit,
+                municipio=e['municipio'] or "", uf=e['uf'] or "BA", cep=e['cep'] or "",
+            ),
+            telefone=e['telefone'],
+        )
+
+        # --- Destinatário ---
+        d = sl.destinatario(t, endereco_recorte, bairro_recorte)
+        if not d['razao_social']:
+            avisos.append("Dados do destinatário não identificados")
+        cnpj_dest = d['cnpj'] if d['cnpj'] and _danfe_txt.val_cnpj_cpf(d['cnpj']) else None
+        if not cnpj_dest:
+            avisos.append("CNPJ/CPF do destinatário não identificado")
+        if not d['logradouro']:
+            avisos.append("Endereço/bairro do destinatário não identificados (caixas fundidas pelo OCR) - conferir")
+        if not d['municipio']:
+            avisos.append("Município do destinatário não identificado")
+        cod_mun_dest = _ibge_resolver.extract_and_validate(d['municipio'] or '', d['uf'] or 'BA',
+                                                           city_hint=d['municipio'] or '', raw_doc_text=t)
+        destinatario = EntidadeNfe(
+            cnpj_cpf=cnpj_dest or "00000000000000",
+            razao_social=d['razao_social'] or "Destinatário Não Identificado",
+            endereco=Endereco(
+                logradouro=d['logradouro'] or "Não informado", numero=d['numero'] or "S/N",
+                complemento=d['complemento'], bairro=d['bairro'] or "", codigo_municipio=cod_mun_dest,
+                municipio=d['municipio'] or "", uf=d['uf'] or "BA", cep=d['cep'] or "",
+            ),
+            telefone=d['telefone'],
+        )
+
+        # --- Cálculo do imposto ---
+        g = sl.grade_calculo(t, calculo_txt)
+        if g is None:
+            avisos.append("Grade de cálculo do imposto não confere (identidade contábil) - valores zerados, conferir")
+            g = {}
+        valores = ValoresNfe(**g)
+
+        # --- Transportador/volumes ---
+        tr = sl.transportador(t)
+        if tr['frete_por_conta'] is None:
+            avisos.append("Modalidade do frete não identificada (emitido como 9 - sem ocorrência de transporte)")
+        transportador = Transportador(
+            razao_social=tr['razao_social'], municipio=tr['municipio'], uf=tr['uf'],
+            frete_por_conta=tr['frete_por_conta'], especie=tr['especie'],
+            peso_bruto=_danfe_txt.num_br(tr['peso_bruto']) if tr['peso_bruto'] else None,
+            peso_liquido=_danfe_txt.num_br(tr['peso_liquido']) if tr['peso_liquido'] else None,
+        )
+        # "1" impresso sai "|": quantidade de volumes não é inventada.
+        avisos.append("Quantidade de volumes ilegível no DANFE escaneado - qVol omitido, conferir")
+
+        # --- Item (1 linha, fonte miúda: campos por maioria de leituras) ---
+        it = sl.item_por_maioria(leituras_item, texto_num)
+        if not it['codigo']:
+            avisos.append("Código do produto não identificado (mantido genérico)")
+        if not it['descricao']:
+            avisos.append("Descrição do produto ilegível (fonte miúda, leituras do OCR divergentes) - "
+                          "mantida genérica, conferir no DANFE")
+        if not it['ncm']:
+            avisos.append("NCM do item não identificado")
+        if not it['cfop']:
+            avisos.append("CFOP do item não identificado")
+        if not it['orig_cst']:
+            avisos.append("Origem/CST do ICMS do item não identificados")
+        valor_total_item = float(it['valor_total']) if it['valor_total'] else 0.0
+        if not it['quantidade']:
+            avisos.append("Quantidade/valor unitário do item não conferidos - conferir")
+        elif abs(valor_total_item - valores.valor_total_produtos) >= 0.01:
+            avisos.append(f"Total do item ({valor_total_item:.2f}) diferente do total dos produtos "
+                          f"({valores.valor_total_produtos:.2f}) - conferir")
+        itens = [ItemProduto(
+            codigo=it['codigo'] or "0001", descricao=it['descricao'] or "Produto",
+            ncm=it['ncm'] or "00000000", cfop=it['cfop'] or "0000", cst_icms=it['orig_cst'],
+            unidade=it['unidade'] or "UN", quantidade=float(it['quantidade'] or 0),
+            valor_unitario=float(it['valor_unitario'] or 0), valor_total=valor_total_item,
+        )]
+
+        return NfeProduto(
+            chave_acesso=chave_acesso, numero=numero, serie=serie,
+            natureza_operacao=natureza, tipo_operacao=tipo,
+            data_emissao=data_emissao, data_saida_entrada=data_saida,
+            protocolo_autorizacao=prot, protocolo_data_hora=protocolo_data_hora,
+            emitente=emitente, destinatario=destinatario, itens=itens,
+            transportador=transportador, valores=valores,
+            informacoes_complementares=sl.informacoes_complementares(t),
+            avisos=avisos,
+        )
+
     def _parse_danfe_produto_ocr(self) -> Optional[NfeProduto]:
         """Extrai um `NfeProduto` de um DANFE Modelo 55 ESCANEADO (OCR).
 
@@ -29745,6 +29960,14 @@ class SPPdfExtractor:
             letterhead, calculo_txt, texto_desc, texto_num, t = (p.strip() for p in partes_recut)
         else:
             letterhead = calculo_txt = texto_desc = texto_num = ''
+
+        # SOL E LUZ (CNPJ do emitente na chave conferida no mod-11): DANFE
+        # "rótulo\nvalor" com leitor próprio - ver `danfe_sol_e_luz`.
+        t, end_rec, bai_rec, leituras_item = _danfe_sol_luz.separar_recorte(t)
+        chave_sol = _danfe_txt.localizar_chave_nfe55(t, self._dv_chave_nfe)
+        if _danfe_sol_luz.eh_emitente(chave_sol):
+            return self._parse_danfe_produto_ocr_sol_e_luz(
+                chave_sol, letterhead, calculo_txt, texto_num, t, end_rec, bai_rec, leituras_item)
 
         def _num(s: Optional[str]) -> float:
             if not s: return 0.0
