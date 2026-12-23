@@ -5293,13 +5293,23 @@ class SPPdfExtractor:
             # + período de faturamento e referência impressos - achado real,
             # nota nº 21324: "SERVICO COMUNICACAO MULTIMIDIA - Período:
             # 10/09/2026 à 10/10/2026 - Referência: 09/2026".
+            # Achado real 2026-12-17 (nota nº 25704, escaneada): a linha do
+            # item saiu com CFOP/quantidade/valores ilegíveis ("MULTIMIDIA.
+            # 583 UM SAUOO R$10999 ...") e o separador de "Período"/
+            # "REFERÊNCIA" saiu ";" - a discriminação caía no texto genérico.
+            # Só a DESCRIÇÃO (código do item + palavras em maiúsculas) é
+            # lida da linha degradada; os valores do item não são usados.
             itens = self._itens_nfcom_sete_connect(t)
-            partes = [' | '.join(d for d, _ in itens) if itens
+            descricoes = [d for d, _ in itens]
+            if not descricoes:
+                descricoes = [m.group(1).strip() for m in re.finditer(
+                    r'^\s*\d{7}\s+([A-Z][A-Z ]{5,}?)\.?\s+\d{3,4}\s+[A-Z]{1,4}\s', t, re.MULTILINE)]
+            partes = [' | '.join(descricoes) if descricoes
                       else 'Serviços de comunicação eletrônica conforme nota fiscal.']
-            m_per = re.search(r'Per[íi]odo\s*:\s*(\d{2}/\d{2}/\d{4})\s*(?:à|a)\s*(\d{2}/\d{2}/\d{4})', t, re.IGNORECASE)
+            m_per = re.search(r'Per[íi]odo\s*[:;]\s*(\d{2}/\d{2}/\d{4})\s*(?:à|a)\s*(\d{2}/\d{2}/\d{4})', t, re.IGNORECASE)
             if m_per:
                 partes.append(f"Período: {m_per.group(1)} à {m_per.group(2)}")
-            m_ref = re.search(r'REFER[ÊE]NCIA\s*\(ANO\s*/\s*M[ÊE]S\)\s*:\s*(\d{2}/\d{4})', t, re.IGNORECASE)
+            m_ref = re.search(r'REFER[ÊE]NCIA\s*\(ANO\s*/\s*M[ÊE]S\)\s*[:;]\s*(\d{2}/\d{4})', t, re.IGNORECASE)
             if m_ref:
                 partes.append(f"Referência: {m_ref.group(1)}")
             return ' - '.join(partes)
@@ -10544,13 +10554,16 @@ class SPPdfExtractor:
         mesmo formato do NFCOM_LOTEC_FIBRA/NFCOM_RLGR - MAS nesta nota
         específica (nº 18770) o rótulo do CNPJ do tomador sai "CNP:" (o "J"
         foi comido pelo OCR) - `CNPJ?` tolera as 2 formas sem afetar os
-        demais layouts que usam o mesmo bloco."""
+        demais layouts que usam o mesmo bloco. Achado real 2026-12-17 (nota
+        nº 25704, pág. 2 do "Scan2026-12-17_083714.pdf"): o 1º separador do
+        CNPJ saiu vírgula ("CNP: 11,474.414/0001-79") e o tomador ia
+        sentinela; o DV continua obrigatório."""
         cnpj_tom, nome_tom = "00000000000000", "Tomador Não Identificado"
         logradouro, numero, complemento, bairro = "Não informado", "S/N", "", "Não informado"
         municipio, uf, cep = "Não informado", "BA", "00000000"
 
         m_bloco = re.search(
-            r'CLIENTE\s*:\s*\n+(.+?)\n+CNPJ?\s*:\s*(\d{2}[.\s]?\d{3}[.\s,]?\d{3}[/.,]?\d{4}-?\d{2})',
+            r'CLIENTE\s*:\s*\n+(.+?)\n+CNPJ?\s*:\s*(\d{2}[.\s,]?\d{3}[.\s,]?\d{3}[/.,]?\d{4}-?\d{2})',
             t, re.IGNORECASE)
         if m_bloco:
             nome_tom = m_bloco.group(1).strip() or nome_tom
@@ -15741,6 +15754,17 @@ class SPPdfExtractor:
         """
         valor_re = r'(\d{1,3}(?:\.\d{3})*,\d{2})'
 
+        # Quantas linhas de placa a tabela "Placa Tag ..." do Resumo TEM
+        # (toda linha de placa traz a tag de 10 dígitos). Achado real
+        # 2026-12-17 (nota nº 719045238): o OCR leu a placa "PDC2I48" como
+        # "PDC2I8" e "SJW4B44 | 0742130710" com uma borda "|", as duas linhas
+        # escaparam do casamento por placa e o ramo 3 somou SÓ a 1ª placa
+        # (228,60 para um TOTAL impresso de 657,30). Uma soma de placas só
+        # vale quando cobre TODAS as linhas com tag.
+        m_tab = re.search(r'Placa\s+Tag[^\n]*\n(.*?)\n[^\n]*Ades[ãa]o', t, re.IGNORECASE | re.DOTALL)
+        linhas_tag = (sum(1 for lin in m_tab.group(1).split('\n')
+                          if re.search(r'(?<!\d)\d{10}(?!\d)', lin)) if m_tab else 0)
+
         # ---- Outras Arrec.: rótulo próprio do detalhamento ("TOTAL OUTRAS
         # ARRECADAÇÕES ; BR CM : 75,00D." - último valor da linha); senão a
         # célula "<n>D" da linha de valores sob o cabeçalho "Outras Arrec.".
@@ -15776,7 +15800,7 @@ class SPPdfExtractor:
                     celulas.append(self._parse_valor(raw))
                 else:
                     celulas.append(None)
-            if celulas and None not in celulas:
+            if celulas and None not in celulas and len(celulas) >= linhas_tag:
                 composto = round(sum(celulas) + (arrec or 0.0), 2)
                 fonte_comp = 'placas'
 
@@ -15804,11 +15828,14 @@ class SPPdfExtractor:
         # espúrio separa placa e tag. Nenhuma das leituras vale sozinha; só
         # é aceita quando o TOTAL assim lido é IGUAL, ao centavo, à soma de
         # TODAS as placas (+ Outras Arrec.) lidas pela mesma convenção.
+        # Nota 719045238 (2026-12-17): rótulo do TOTAL lido "Tor;" ("Tor;
+        # 657,30 D") e placa com um caractere a menos ("PDC2I8") - a mesma
+        # conferência ao centavo contra TODAS as linhas com tag decide.
         if m_cab_arrec:
-            m_tot_deg = re.search(r'^\s*TOTAL\s+(\d{1,3}(?:\.\d{3})*[,.]?\d{2})\s*[D0]\b',
+            m_tot_deg = re.search(r'^\s*(?:TOTAL|TO[RT][;:.,])\s+(\d{1,3}(?:\.\d{3})*[,.]?\d{2})\s*[D0]\b',
                                   regiao, re.IGNORECASE | re.MULTILINE)
             celulas = []
-            for m_lin in re.finditer(r'^\s*[A-Za-z]{3}[A-Za-z0-9]{4}\s*\|?\s*\d{10}\b([^\n]*)$',
+            for m_lin in re.finditer(r'^\s*[A-Za-z]{3}[A-Za-z0-9]{3,4}\s*\|?\s*\d{10}\b([^\n]*)$',
                                      t, re.MULTILINE):
                 m_ult = re.search(r'(\d[\d.,]*)\s*(D?)\W*$', m_lin.group(1))
                 raw = m_ult.group(1) if m_ult else ''
@@ -15816,7 +15843,7 @@ class SPPdfExtractor:
                 if m_ult and not m_ult.group(2) and not re.search(r',\d{2}$', raw):
                     dig = dig[:-1] if dig.endswith('0') else ''   # "D" lido "0"
                 celulas.append(int(dig) / 100 if len(dig) >= 3 else None)
-            if m_tot_deg and celulas and None not in celulas:
+            if m_tot_deg and celulas and None not in celulas and len(celulas) >= linhas_tag:
                 total_deg = int(re.sub(r'\D', '', m_tot_deg.group(1))) / 100
                 if total_deg and abs(round(sum(celulas) + (arrec or 0.0), 2) - total_deg) < 0.005:
                     return total_deg, 'total_conferido', None
@@ -16011,6 +16038,19 @@ class SPPdfExtractor:
                 m_fim = re.search(r'N[ºo°]\s*da\s+Fatura', t, re.IGNORECASE)
                 fim = m_fim.start() if (m_fim and m_fim.start() > m_emp.end()) else len(t)
                 bloco = t[m_emp.end():fim]
+                # Achado real 2026-12-17 (nota nº 719045238, pág. 1 do
+                # "Scan2026-12-17_083714.pdf"): o OCR juntou na MESMA linha a
+                # coluna da direita do bloco do cliente ("Endereço: Boa
+                # Viagem, 146 0 Nº da Nota Fiscal: 719045238", "Bairro:
+                # Parque Petropolis Código do Cliente: 4611706"), e o rótulo
+                # da direita ia junto para logradouro/bairro. Corta só o que
+                # vem DEPOIS de texto na mesma linha a partir de um rótulo da
+                # coluna da direita; linhas que começam no rótulo ficam.
+                bloco = re.sub(
+                    r'(?<=\S)[ \t]+(?:N[ºo°]\s*da\s+(?:Fatura|Nota\s+Fiscal)'
+                    r'|C[óo]digo\s+do\s+Cliente|E-?Mail|CPF\s*/\s*CNPJ'
+                    r'|Banco\s*/\s*Ag[êe]ncia)\s*:[^\n]*',
+                    '', bloco, flags=re.IGNORECASE)
         else:
             m_ini = re.search(
                 r'PRESTADOR\s+DE\s+SERVI[ÇC]OS' if is_prestador else r'TOMADOR\s+DE\s+SERVI[ÇC]OS',
@@ -16038,16 +16078,22 @@ class SPPdfExtractor:
         # Checksum obrigatório: um dígito corrompido pelo OCR vira sentinela +
         # aviso em vez de um CNPJ plausível-porém-errado (mesma decisão do
         # prestador no `_extrair_entidade_camacari3`).
+        # Sem Parar: o OCR lê o "CNPJ/MF" do cabeçalho como "CNPJ/ME" e o
+        # "Insc." como "Insc," (nota nº 719045238) - tolerância restrita a
+        # este layout.
+        sem_parar = self.layout == LAYOUT_SEM_PARAR
         cnpj = ''
         for m_cnpj in re.finditer(
-                r'(?:CPF\s*/\s*)?CNPJ(?:\s*/\s*MF)?\s*:?\s*(\d{2}[.,\s]?\d{3}[.,\s]?\d{3}/?\d{4}-?\d{2})',
+                r'(?:CPF\s*/\s*)?CNPJ(?:\s*/\s*' + ('M[FE]' if sem_parar else 'MF') + r')?'
+                r'\s*:?\s*(\d{2}[.,\s]?\d{3}[.,\s]?\d{3}/?\d{4}-?\d{2})',
                 bloco, re.IGNORECASE):
             candidato = re.sub(r'\D', '', m_cnpj.group(1))
             if self._validate_cnpj_cpf(candidato):
                 cnpj = candidato
                 break
 
-        m_im = re.search(r'Insc(?:ri[çc][ãa]o|\.)?\s*Municipal\s*n?[ºo°]?\s*:?\s*([\d][\d.\-]*)',
+        m_im = re.search(r'Insc(?:ri[çc][ãa]o|' + ('[.,]' if sem_parar else r'\.') + r')?'
+                         r'\s*Municipal\s*n?[ºo°]?\s*:?\s*([\d][\d.\-]*)',
                          bloco, re.IGNORECASE)
         inscricao = m_im.group(1).strip(' .-') if m_im else None
 
@@ -16131,6 +16177,13 @@ class SPPdfExtractor:
                 # Aspas/pontuação solta de borda antes do logradouro (real:
                 # `" Av. Dra. Ruth Cardoso, 7221, ...`) impediam o casamento.
                 linha = linha.strip().lstrip('"\'“”‘’`´|:;,. ').strip()
+                # Ponto de abreviatura lido como vírgula (real, nota nº
+                # 719045238: "Av, Dra, Ruth Cardoso, 7221, ..."): a vírgula
+                # logo após "Av"/"Dra" e antes de uma LETRA volta a ser ponto
+                # - a vírgula antes do número (", 7221") não é tocada.
+                linha = re.sub(r'^(Av|R)\s*,\s*(?:(Dra?|Prof|Eng)\s*,\s*)?(?=[A-Za-zÀ-ú])',
+                               lambda m: m.group(1) + '. ' + (m.group(2) + '. ' if m.group(2) else ''),
+                               linha, flags=re.IGNORECASE)
                 if not razao and re.search(r'SEM\s*PARAR', linha, re.IGNORECASE):
                     # Corta a sangria da coluna da direita ("... LTDA. NOS").
                     razao = re.sub(r'\s+N[OoºÍ\[“”\'"´`]+\S*\s*$', '', linha).strip(' .:|-')
