@@ -6017,6 +6017,12 @@ class SPPdfExtractor:
             if m:
                 return m.group(1).upper()
 
+        if self._ff_locacao_nfse_cpqd_camacari():
+            # NFS-e CPqD de Camaçari emitida pela F&F (ver o helper): o
+            # "Código de autenticidade" impresso é lido pelo extrator do
+            # Camaçari escaneado, não a convenção "FATURA" das faturas.
+            return self._ff_locacao_via_camacari(self._extrair_codigo_verificacao)
+
         if self.layout in (LAYOUT_CPE_LOCACAO, LAYOUT_GUINCHO_CIDADE, LAYOUT_BF_AMBIENTAIS, LAYOUT_LMR_ENGENHARIA, LAYOUT_GERACAO_ENERGIA, LAYOUT_LOCONTAINERS, LAYOUT_SULSEG_COBRANCA, LAYOUT_FATURA_LOCACAO_GENERICA, LAYOUT_NEOTAGUS_LOCACAO, LAYOUT_ROTAEXATA_LOCACAO, LAYOUT_ARMAC_LOCACAO, LAYOUT_LOCALIZA, LAYOUT_LOCALIZA_PETROLINA, LAYOUT_FF_LOCACAO):
             return "FATURA"
 
@@ -6669,6 +6675,43 @@ class SPPdfExtractor:
                         return code_clean
 
         return 'XXXX-XXXX'
+
+    _FF_CPQD_RODAPE = re.compile(r'CPqD\s*[-–]\s*Gest[aã]o\s+P[uú]blica', re.IGNORECASE)
+    _FF_CPQD_TOMADOR = re.compile(r'TOMADOR\s+DE\s+SERVI[CÇ]OS\s*\n\s*Nome\s*/\s*Raz[aã]o\s+Social\s*:', re.IGNORECASE)
+    _FF_CPQD_GRADE = re.compile(r'Valor\s+dos\s+Servi[cç]os\s*\(R\$\)', re.IGNORECASE)
+
+    def _ff_locacao_nfse_cpqd_camacari(self) -> bool:
+        """Página roteada para LAYOUT_FF_LOCACAO (CNPJ da F&F) que é, na
+        verdade, uma NFS-e CPqD de Camaçari emitida pela própria F&F.
+
+        Achado real 2026-12-23: pág. 46 de "Notas_Fiscais_Recebidas_11.2026_-_
+        Guarajuba_Suites.pdf", NFS-e nº 5571, F&F -> PH GESTAO E CONSULTORIA
+        S A, R$ 1.241,60 (locação de CFTV). A detecção pelo CNPJ do emissor
+        vem antes da marca de Camaçari, e os extratores da fatura de locação
+        (bloco "DESTINATARIO", "VALOR TOTAL DA FATURA") não acham nada nela:
+        tomador sentinela, valores zerados e código "FATURA". Escopo estrito:
+        só tomador, valores e código de verificação (ampliação autorizada pelo
+        usuário) passam a ser lidos pelos extratores do Camaçari escaneado; os
+        demais campos seguem como estavam. Exige as três âncoras da grade
+        CPqD (rodapé "CPqD - Gestão Pública", bloco "TOMADOR DE SERVIÇOS" +
+        "Nome/Razão Social:" e o rótulo "Valor dos Serviços (R$)"), ausentes
+        da fatura de locação da F&F.
+        """
+        t = (self.raw_text or '').replace('\r\n', '\n')
+        return bool(self.layout == LAYOUT_FF_LOCACAO
+                    and self._FF_CPQD_RODAPE.search(t)
+                    and self._FF_CPQD_TOMADOR.search(t)
+                    and self._FF_CPQD_GRADE.search(t))
+
+    def _ff_locacao_via_camacari(self, extrator):
+        """Roda `extrator` com o layout do Camaçari escaneado e restaura o
+        layout F&F (ver `_ff_locacao_nfse_cpqd_camacari`)."""
+        layout_original = self.layout
+        self.layout = LAYOUT_CAMACARI_3
+        try:
+            return extrator()
+        finally:
+            self.layout = layout_original
 
     def _extrair_entidade(self, tipo: str) -> Optional[Entidade]:
         t = self.raw_text
@@ -7670,6 +7713,11 @@ class SPPdfExtractor:
                 )
             elif is_intermediario:
                 return None
+            elif self._ff_locacao_nfse_cpqd_camacari():
+                # NFS-e CPqD de Camaçari emitida pela F&F (ver o helper): o
+                # bloco "TOMADOR DE SERVIÇOS" é o da grade CPqD, lido pelo
+                # extrator já validado do Camaçari escaneado.
+                return self._ff_locacao_via_camacari(lambda: self._extrair_entidade("Tomador"))
             else:
                 # Bloco do tomador delimitado pelo marcador "DESTINATARIO" -
                 # sem isso, os rótulos abaixo casariam primeiro com os dados
@@ -20513,6 +20561,12 @@ class SPPdfExtractor:
                 valor_servicos=v, valor_liquido_nfse=v,
                 base_calculo=0.0, valor_iss=0.0, aliquota=0.0
             )
+
+        if self.layout == LAYOUT_FF_LOCACAO and self._ff_locacao_nfse_cpqd_camacari():
+            # NFS-e CPqD de Camaçari emitida pela F&F: grade "Retenções (R$) |
+            # Totais (R$)" da CPqD, lida pelo extrator do Camaçari escaneado
+            # (não há "VALOR TOTAL DA FATURA" nem tabela "Valor Liquido").
+            return self._ff_locacao_via_camacari(self._extrair_valores)
 
         if self.layout == LAYOUT_FF_LOCACAO:
             # "VALOR TOTAL DA FATURA" costuma trazer um placeholder de
