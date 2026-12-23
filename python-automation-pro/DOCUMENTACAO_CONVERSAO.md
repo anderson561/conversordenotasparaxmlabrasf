@@ -211,7 +211,8 @@ O extrator PDF (`SPPdfExtractor`) conta com um motor de heurística profunda, ca
   1. **Gate** (`salvador_prestador_recorte.precisa_recorte`, sobre o texto ACUMULADO do `_ocr_page`, rotação 0): dois rótulos "Nome/Razão Social" antes do 1º "Endereço" do quadro do prestador e nenhum CNPJ que feche o DV.
   2. **Releitura** (`_ocr_recut_bloco_prestador_salvador`): do rótulo "PRESTADOR" até acima do 2º "Nome/Razão Social", 72% da largura (sem o logotipo), 6 pares zoom × PSM em `por` e `eng` = 12 leituras. CNPJ só de leituras que fecham o DV; IM no formato NN.NNN.NNN/NNN-NN; razão e endereço (com CEP) por maioria (≥ 2 votos e vantagem estrita). Sem CNPJ, razão e endereço votados, nada muda.
   3. **Sociedade de Uniprofissionais** ("Nota Salvador emitida por Sociedade de Uniprofissionais", grade com "*"): Alíquota e ISS 0,00, Base = Valor dos Serviços (pela identidade da grade, como já acontecia com "RECOLHIDO POR QUOTA PROFISSIONAL"), aviso próprio em vez de "célula ilegível".
-  4. **Convenções mantidas**: código de verificação sem hífen ("JGISSVSP"), CNAE 0000000 e sem e-mail (Salvador escaneado não emite), bairro do tomador "Não informado" quando a linha não tem " - " entre complemento e bairro.
+  4. **Código de Verificação e CNAE (pedido do usuário, só nesta variante)**: `reescrever` põe a marca `SSA_PRESTADOR_RECORTADO` na última linha do texto; com ela, o código sai como impresso, com hífen ("JGIS-SVSP"), e o CNAE impresso ("CNAE\n6920601 - Atividades de contabilidade") vai para `CodigoCnae` (ilegível: 0000000 + aviso). Sem a marca, o Salvador escaneado segue sem hífen e sem CNAE.
+  5. **Convenções mantidas**: sem e-mail (Salvador escaneado não emite) e bairro do tomador "Não informado" quando a linha não tem " - " entre complemento e bairro.
   Regressão `main` × branch (corpus completo, ABRASF e Conjunto): só as págs. 2 e 3 deste PDF mudam.
 
 ### 5. Feira de Santana/BA — `feira_de_santana`
