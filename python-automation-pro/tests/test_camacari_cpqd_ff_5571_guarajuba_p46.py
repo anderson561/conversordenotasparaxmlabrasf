@@ -6,22 +6,25 @@ Guarajuba_Suites.pdf", NFS-e nº 5571 (emissão 27/11/2026 10:18), F & F
 COMERCIO E SERV DE TELECOMUNICACAO E SEG ELETRONICA LTDA - ME -> PH GESTAO E
 CONSULTORIA S A, locação de CFTV, R$ 1.241,60, ISS a recolher pelo prestador.
 
-A detecção pelo CNPJ da F&F (LAYOUT_FF_LOCACAO, fatura de locação) vem antes
-da marca de Camaçari; os extratores da fatura (bloco "DESTINATARIO", "VALOR
-TOTAL DA FATURA") não acham nada na grade CPqD e a nota saía com o tomador
-sentinela, os valores zerados e o código de verificação "FATURA". Correção
-de escopo estrito: só TOMADOR, VALORES e CÓDIGO DE VERIFICAÇÃO (ampliação
-autorizada pelo usuário) passam a ser lidos pelos extratores do Camaçari
-escaneado.
+O CNPJ da F&F roteava a página para LAYOUT_FF_LOCACAO (fatura de locação de
+CFTV, prestador fixo), antes da marca de Camaçari: tomador sentinela, valores
+zerados, código "FATURA", prestador/endereço/telefone do cadastro fixo, hora
+da emissão perdida, discriminação com a página inteira, item 0601 e CNAE
+zerado. Agora a página segue para o Camaçari escaneado (LAYOUT_CAMACARI_3),
+com ajustes restritos a esta nota (Nº "SIN"/"LOJA O3" do OCR, CNAE, item
+9901 -> "0000" + aviso, competência da data da prestação, tipo de
+tributação lido).
 
 OCR_PAG46: texto REAL que `_extract_via_ocr` entrega ao extrator para a
 página 46 isolada (página inteira + recortes do cabeçalho), verbatim.
 """
 import os
+from datetime import datetime
 
 import pytest
 
-from src.extractors.pdf_extractor import SPPdfExtractor, LAYOUT_FF_LOCACAO
+from src.extractors.pdf_extractor import (
+    SPPdfExtractor, LAYOUT_CAMACARI_3, LAYOUT_FF_LOCACAO)
 
 OCR_PAG46 = """Número da Nota
 5571
@@ -87,8 +90,14 @@ Serviço: 009901 - LOCAÇÃO DE BENS MÓVEIS
 CPqD - Gestão Pública Data Impressão: 27/11/2026 10:19
 """
 
+AVISO_ITEM = (
+    "Código de tributação municipal impresso (009901 - LOCAÇÃO DE BENS MÓVEIS) "
+    "não é item da LC 116/2003 - ItemListaServico/CodigoTributacaoMunicipio "
+    "mantidos como \"0000\" (mesma convenção do 9901 de Camaçari/SISLOC); "
+    "classificar o serviço manualmente")
 
-def _parse(monkeypatch, texto):
+
+def _parse(monkeypatch, texto, layout_out=None):
     dummy_path = "tests/dummy_ff_cpqd_camacari_5571.pdf"
     with open(dummy_path, "wb") as f:
         f.write(b"%PDF-1.4")
@@ -103,6 +112,33 @@ def _parse(monkeypatch, texto):
     return notas[0]
 
 
+def test_cabecalho_numero_codigo_emissao_competencia(monkeypatch):
+    nfse = _parse(monkeypatch, OCR_PAG46)
+    assert nfse.numero == "5571"
+    assert nfse.codigo_verificacao == "RAGYC2NUH"
+    # "Data de Emissão 27/11/2026 10:18" do cabeçalho, não a "Data
+    # Impressão: 27/11/2026 10:19" do rodapé.
+    assert nfse.data_emissao == datetime(2026, 11, 27, 10, 18)
+    # Mês da "Data da prestação do serviço: 27/11/2026", dia 01.
+    assert nfse.competencia == datetime(2026, 11, 1)
+
+
+def test_prestador_impresso_sem_cadastro_fixo(monkeypatch):
+    p = _parse(monkeypatch, OCR_PAG46).prestador
+    assert p.cnpj_cpf == "13398812000189"
+    assert p.razao_social == "F & F COMERCIO E SERV DE TELECOMUNICACAO E SEG ELETRONICA LTDA - ME"
+    assert p.inscricao_municipal == "0024621001"
+    e = p.endereco
+    assert e.logradouro == "RUA SENHOR DO BONFIM"
+    assert e.numero == "S/N"          # OCR leu "SIN"
+    assert e.complemento == "LOJA 03"  # OCR leu "LOJA O3"
+    assert e.bairro == "MONTE GORDO (MONTE GORDO)"
+    assert e.cep == "42839852"
+    assert e.codigo_municipio == "2905701"
+    assert e.uf == "BA"
+    assert p.telefone is None  # nenhum telefone impresso no bloco
+
+
 def test_tomador_do_bloco_tomador_de_servicos(monkeypatch):
     t = _parse(monkeypatch, OCR_PAG46).tomador
     assert t.cnpj_cpf == "25311856000109"
@@ -115,9 +151,10 @@ def test_tomador_do_bloco_tomador_de_servicos(monkeypatch):
     assert t.endereco.cep == "42840562"
     assert t.endereco.codigo_municipio == "2905701"
     assert t.endereco.uf == "BA"
+    assert t.telefone is None  # nenhum telefone impresso no bloco
 
 
-def test_grade_de_valores_cpqd(monkeypatch):
+def test_grade_de_valores_e_tipo_de_tributacao(monkeypatch):
     nfse = _parse(monkeypatch, OCR_PAG46)
     v = nfse.valores
     assert v.valor_servicos == pytest.approx(1241.60)
@@ -126,20 +163,25 @@ def test_grade_de_valores_cpqd(monkeypatch):
     assert v.aliquota == pytest.approx(0.0)
     assert v.valor_iss == pytest.approx(0.0)
     assert v.valor_liquido_nfse == pytest.approx(1241.60)
+    # "Tipo de tributação: A RECOLHER PELO PRESTADOR" -> não retido.
     assert v.iss_retido is False
+    assert v.valor_iss_retido == pytest.approx(0.0)
     for ret in (v.valor_pis, v.valor_cofins, v.valor_inss, v.valor_ir,
                 v.valor_csll, v.outras_retencoes):
         assert ret == pytest.approx(0.0)
     assert "Dados do tomador não identificados" not in nfse.avisos
     assert "Valor dos serviços extraído como zero" not in nfse.avisos
+    assert not any("Tipo de tributação" in a for a in nfse.avisos)
 
 
-def test_codigo_de_autenticidade_impresso(monkeypatch):
-    # Ampliação autorizada pelo usuário: o "Código de autenticidade" impresso
-    # (RAGYC2NUH), não a convenção "FATURA" das faturas de locação.
+def test_discriminacao_cnae_e_item(monkeypatch):
     nfse = _parse(monkeypatch, OCR_PAG46)
-    assert nfse.codigo_verificacao == "RAGYC2NUH"
-    assert "Código de verificação/autenticidade não encontrado" not in nfse.avisos
+    assert nfse.discriminacao == "CONTRATO DE LOCAÇÃO DE CFTV - GUARAJUBA SAUITES"
+    assert nfse.codigo_cnae == "7739099"
+    # "Serviço: 009901 - LOCAÇÃO DE BENS MÓVEIS": 9901 não é item da LC 116
+    # -> "0000" + aviso (convenção do 9901 do Camaçari SISLOC/ERP).
+    assert nfse.servico_codigo == "0000"
+    assert AVISO_ITEM in nfse.avisos
 
 
 def test_codigo_ilegivel_vira_sentinela_com_aviso(monkeypatch):
@@ -148,24 +190,27 @@ def test_codigo_ilegivel_vira_sentinela_com_aviso(monkeypatch):
     assert "Código de verificação/autenticidade não encontrado" in nfse.avisos
 
 
-def test_escopo_estrito_demais_campos_inalterados(monkeypatch):
-    # Só tomador, valores e código de verificação mudam: os demais campos
-    # seguem o LAYOUT_FF_LOCACAO (fora do escopo desta correção).
-    nfse = _parse(monkeypatch, OCR_PAG46)
-    assert nfse.numero == "5571"
-    assert nfse.prestador.cnpj_cpf == "13398812000189"
-    assert nfse.servico_codigo == "0601"
+def test_tipo_de_tributacao_ilegivel_gera_aviso(monkeypatch):
+    nfse = _parse(monkeypatch, OCR_PAG46.replace("A RECOLHER PELO PRESTADOR", "~~"))
+    assert nfse.valores.iss_retido is False
+    assert ("Tipo de tributação não lido na nota - IssRetido mantido como não "
+            "retido; confira") in nfse.avisos
 
 
-def test_gate_exige_as_tres_ancoras_da_grade_cpqd():
+def test_gate_exige_cnpj_ff_e_as_tres_ancoras_da_grade_cpqd():
     ext = SPPdfExtractor.__new__(SPPdfExtractor)
-    ext.layout = LAYOUT_FF_LOCACAO
-    ext.raw_text = OCR_PAG46.replace("\n", "\r\n")
-    assert ext._ff_locacao_nfse_cpqd_camacari()
-    for ancora in ("CPqD - Gestão Pública", "TOMADOR DE SERVIÇOS",
-                   "Valor dos Serviços (R$)"):
-        ext.raw_text = OCR_PAG46.replace(ancora, "")
-        assert not ext._ff_locacao_nfse_cpqd_camacari(), ancora
-    ext.raw_text = OCR_PAG46
-    ext.layout = "camacari_ba_scan_v3"
-    assert not ext._ff_locacao_nfse_cpqd_camacari()
+    assert ext._nfse_cpqd_camacari_ff(OCR_PAG46)
+    assert ext._nfse_cpqd_camacari_ff(OCR_PAG46.replace("\n", "\r\n"))
+    for trecho in ("13.398.812/0001-89", "CPqD - Gestão Pública",
+                   "TOMADOR DE SERVIÇOS", "Valor dos Serviços (R$)"):
+        assert not ext._nfse_cpqd_camacari_ff(OCR_PAG46.replace(trecho, "")), trecho
+
+
+def test_rota_camacari_e_fatura_ff_continua_ff(monkeypatch):
+    ext = SPPdfExtractor.__new__(SPPdfExtractor)
+    monkeypatch.setattr(SPPdfExtractor, "_pagina_e_escaneada", lambda self: True)
+    assert ext._detect_layout_page(OCR_PAG46) == LAYOUT_CAMACARI_3
+    # Sem a grade CPqD (fatura de locação da F&F) a rota pelo CNPJ não muda.
+    fatura = OCR_PAG46.replace("CPqD - Gestão Pública", "").replace(
+        "PREFEITURA MUNICIPAL DE CAMAÇARI", "")
+    assert ext._detect_layout_page(fatura) == LAYOUT_FF_LOCACAO
