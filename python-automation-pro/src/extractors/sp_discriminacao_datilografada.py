@@ -50,6 +50,14 @@ _VAO_CHARS = 3.0
 _CONF_MANUSCRITO = 60
 _MIN_PALAVRAS_MANUSCRITO = 4
 
+# Perfil para discriminação em fonte PROPORCIONAL (não Courier), com a 2ª
+# linha recuada e o valor em colunas tabuladas — achado real 2026-12-17,
+# NFS-e de São Paulo nº 1088438 emitida pela SKYTEF (`Scan2026-12-17_083635.pdf`
+# pág. 3): "LICENCIAMENTO DO USO..." começa ~3,6 caracteres à direita da
+# margem e "R$   110,00" fica a 3-7 caracteres de "pago:"; a anotação a caneta
+# no fim da última linha sai com confiança < 70 em todas as leituras.
+PERFIL_PROPORCIONAL = {'margem_chars': 4.5, 'conf_cauda': 70}
+
 _BORDA_INICIAL = re.compile(r'^[|\[\]\'"“”‘’`]+')
 _SO_PONTUACAO = re.compile(r'^[\W_]+$')
 
@@ -76,14 +84,21 @@ def largura_caractere(data: Dict[str, list], escala: float) -> Optional[float]:
 
 
 def linhas_datilografadas(data: Dict[str, list], escala: float, largura_img: float,
-                          cw: float) -> Tuple[List[Tuple[float, List[str]]], int]:
+                          cw: float, margem_chars: float = _MARGEM_CHARS,
+                          conf_cauda: Optional[float] = None) -> Tuple[List[Tuple[float, List[str]]], int]:
     """Linhas datilografadas de UMA leitura e o número de palavras de
     confiança baixa fora delas (indício de manuscrito).
 
     Linha datilografada: a 1ª palavra (depois da borda "|"/"[" do quadro)
-    começa até `_MARGEM_CHARS` caracteres da margem mais à esquerda da
+    começa até `margem_chars` caracteres da margem mais à esquerda da
     leitura; as palavras seguintes entram enquanto o vão até a anterior for de
-    no máximo `_VAO_CHARS` caracteres. O resto é "fora"."""
+    no máximo `_VAO_CHARS` caracteres. O resto é "fora".
+
+    `conf_cauda` (fonte PROPORCIONAL com colunas alinhadas por tabulação,
+    ver `PERFIL_PROPORCIONAL`): um vão maior não corta a linha quando TODAS
+    as palavras dali até o fim dela têm confiança >= `conf_cauda` — o valor
+    tabulado ("Valor liquido a ser pago:   R$   110,00") é lido com
+    confiança alta; a letra de mão depois do texto, não."""
     por_linha: Dict[tuple, list] = {}
     for chave, x, y, w, conf, t in _palavras(data, escala):
         por_linha.setdefault(chave, []).append((x, y, w, conf, t))
@@ -108,13 +123,14 @@ def linhas_datilografadas(data: Dict[str, list], escala: float, largura_img: flo
 
     linhas, fora = [], []
     for ws in candidatas:
-        if ws[0][0] > margem + _MARGEM_CHARS * cw:
+        if ws[0][0] > margem + margem_chars * cw:
             fora.extend(ws)
             continue
         dentro = [ws[0]]
         for i in range(1, len(ws)):
             ant = dentro[-1]
-            if ws[i][0] - (ant[0] + ant[2]) > _VAO_CHARS * cw:
+            if ws[i][0] - (ant[0] + ant[2]) > _VAO_CHARS * cw and not (
+                    conf_cauda is not None and all(w[3] >= conf_cauda for w in ws[i:])):
                 fora.extend(ws[i:])
                 break
             dentro.append(ws[i])
@@ -195,11 +211,13 @@ def incertas_das_marcas(texto: str) -> int:
     return int(m.group(1)) if m else 0
 
 
-def ler_faixa(page, angle: int, y0_ref: float, y1_ref: float, zoom_ref: float = 3.0) -> str:
+def ler_faixa(page, angle: int, y0_ref: float, y1_ref: float, zoom_ref: float = 3.0,
+              perfil: Optional[Dict[str, float]] = None) -> str:
     """Lê a faixa vertical [y0_ref, y1_ref] (coordenadas no `zoom_ref`) nas
     `LEITURAS` e devolve as marcas, ou "" quando a faixa não tem indício de
     manuscrito na 1ª leitura e na maioria delas (notas sem anotação ficam
-    exatamente como antes)."""
+    exatamente como antes). `perfil`: parâmetros extras de
+    `linhas_datilografadas` (ex.: `PERFIL_PROPORCIONAL`)."""
     import pymupdf
     import pytesseract
     from PIL import Image
@@ -224,7 +242,7 @@ def ler_faixa(page, angle: int, y0_ref: float, y1_ref: float, zoom_ref: float = 
         if cw is None:
             leituras.append([])
             continue
-        linhas, n_fora = linhas_datilografadas(data, escala, recorte.size[0] / escala, cw)
+        linhas, n_fora = linhas_datilografadas(data, escala, recorte.size[0] / escala, cw, **(perfil or {}))
         if n_fora >= _MIN_PALAVRAS_MANUSCRITO:
             com_manuscrito += 1
         elif not leituras:
