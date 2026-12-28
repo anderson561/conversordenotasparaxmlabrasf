@@ -4,8 +4,9 @@ REM  Build dos executaveis.
 REM
 REM  Modos:
 REM      build.bat            GUI (onedir) + CLI  -- o do dia a dia, rapido
-REM      build.bat release    o acima + .zip do onedir + .exe onefile,
-REM                           que sao os dois assets do GitHub Release
+REM      build.bat release    o acima + .zip do onedir + .exe onefile +
+REM                           instalador nfse_converter_setup.exe (Inno
+REM                           Setup 6), que sao os tres assets do Release
 REM      build.bat limpo      descarta o cache em build\ e refaz do zero
 REM
 REM  *** SEMPRE o python do .venv, NUNCA o `python` do PATH. ***
@@ -67,6 +68,10 @@ if errorlevel 1 goto :erro
 
 echo [*] Construindo GUI onefile (asset de transicao)...
 "%PY%" -m PyInstaller -y nfse_converter_gui_onefile.spec
+if errorlevel 1 goto :erro
+
+echo [*] Gerando o instalador dist\nfse_converter_setup.exe (Inno Setup 6)...
+"%PY%" tools\build_installer.py
 if errorlevel 1 goto :erro
 
 :pronto
