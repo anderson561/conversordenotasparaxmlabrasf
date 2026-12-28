@@ -96,78 +96,71 @@ def test_release_sem_assets_nao_quebra(monkeypatch):
     assert auto_updater.find_update_asset({"assets": []}) == (None, None)
 
 
-# ------------------------------------------- troca do onefile (com retry)
-def test_swap_onefile_tenta_de_novo_antes_de_desistir():
+# ------------------------------------------------------ script de troca
+# O script é um texto FIXO; o que varia (caminhos, PIDs) vai em variáveis de
+# ambiente. Os testes de execução real estão em test_auto_updater_troca.py.
+def _troca(modo="zip", **kw):
+    return auto_updater.montar_troca(
+        modo, [1234], r"C:\tmp\novo\nfse_converter_gui",
+        r"C:\apps\nfse_converter_gui",
+        r"C:\apps\nfse_converter_gui\nfse_converter_gui.exe",
+        antiga=r"C:\apps\nfse_converter_gui.anterior_1234", **kw)
+
+
+def test_troca_tenta_de_novo_antes_de_desistir():
     """O defeito de 2026-09-11: uma única tentativa de `move`. Com o app
     aberto noutra janela o arquivo está travado e a atualização se perdia."""
-    script = auto_updater.build_swap_script(
-        1234, r"C:\tmp\novo.exe", r"C:\app\atual.exe")
-    assert "goto tentar" in script
-    assert "TENTATIVA" in script
-    assert "GEQ 10" in script
+    script, variaveis = _troca()
+    assert "goto zip_renomear" in script and "goto exe_trocar" in script
+    assert "!NFSE_UPD_TENTATIVAS!" in script
+    assert variaveis["NFSE_UPD_TENTATIVAS"] == "15"
 
 
-def test_swap_onefile_registra_o_motivo_quando_nao_consegue():
-    """E não pode falhar calado: antes, o `move` falhava, o `start` subia o
-    binário VELHO e nada avisava que a atualização não tinha acontecido."""
-    script = auto_updater.build_swap_script(
-        1234, r"C:\tmp\novo.exe", r"C:\app\atual.exe", falha_log=r"C:\tmp\falhou.log")
-    assert ":falhou" in script
-    assert r"C:\tmp\falhou.log" in script
-    assert "aplicativo estava aberto" in script
+def test_troca_registra_o_motivo_quando_nao_consegue():
+    """E não pode falhar calado: o motivo vai para o FALHA_LOG que a GUI lê."""
+    script, variaveis = _troca(falha_log=r"C:\tmp\falhou.log")
+    assert variaveis["NFSE_UPD_FALHA"] == r"C:\tmp\falhou.log"
+    assert ":zip_desistir" in script and ":exe_desistir" in script
+    assert "outra janela do conversor aberta" in script
 
 
-def test_swap_onefile_limpa_o_log_quando_da_certo():
+def test_troca_limpa_o_relato_quando_da_certo():
     """Sucesso apaga um relato antigo — senão o aviso reapareceria na próxima
     abertura, depois de uma atualização que funcionou."""
-    script = auto_updater.build_swap_script(
-        1234, r"C:\tmp\novo.exe", r"C:\app\atual.exe", falha_log=r"C:\tmp\falhou.log")
-    ok = script.split(":ok")[1]
-    assert r'del "C:\tmp\falhou.log"' in ok
+    script, _ = _troca()
+    sucesso = script.split(":sucesso")[1].split(":relancar")[0]
+    assert 'del /f /q "!NFSE_UPD_FALHA!"' in sucesso
 
 
-def test_swap_onefile_mantem_pid_e_caminhos():
-    script = auto_updater.build_swap_script(
-        1234, r"C:\tmp\novo.exe", r"C:\app\atual.exe")
-    assert "1234" in script
-    assert r"C:\tmp\novo.exe" in script
-    assert r"C:\app\atual.exe" in script
-
-
-# --------------------------------------------- troca do onedir (pasta)
-def test_swap_onedir_renomeia_antes_de_instalar():
+def test_troca_onedir_renomeia_antes_de_instalar():
     """A pasta atual é RENOMEADA, não apagada: se a instalação da nova falhar
     no meio, a anterior ainda existe para voltar ao lugar."""
-    script = auto_updater.build_swap_script_dir(
-        99, r"C:\tmp\novo\nfse_converter_gui", r"C:\apps\nfse_converter_gui")
-    assert r"C:\apps\nfse_converter_gui.anterior_99" in script
-    i_renomeia = script.index(".anterior_99")
-    i_instala = script.index(":instalar")
-    assert i_renomeia < i_instala
+    script, variaveis = _troca()
+    assert variaveis["NFSE_UPD_ANTIGA"] == r"C:\apps\nfse_converter_gui.anterior_1234"
+    zip_ = script.split(":modo_zip")[1]
+    assert zip_.index('"!NFSE_UPD_ATUAL!" "!NFSE_UPD_ANTIGA!"') < zip_.index(":zip_instalar")
 
 
-def test_swap_onedir_desfaz_se_a_nova_nao_entrar():
+def test_troca_onedir_desfaz_se_a_nova_nao_entrar():
     """Nunca deixar o usuário sem aplicativo."""
-    script = auto_updater.build_swap_script_dir(
-        99, r"C:\tmp\novo\nfse_converter_gui", r"C:\apps\nfse_converter_gui")
-    assert ":desfazer" in script
-    desfazer = script.split(":desfazer")[1]
-    assert r'move /Y "C:\apps\nfse_converter_gui.anterior_99" "C:\apps\nfse_converter_gui"' in desfazer
+    script, _ = _troca()
+    desfazer = script.split(":zip_desfazer")[1].split(":modo_exe")[0]
+    assert 'move /Y "!NFSE_UPD_ANTIGA!" "!NFSE_UPD_ATUAL!"' in desfazer
     assert "anterior foi mantida" in desfazer
 
 
-def test_swap_onedir_so_descarta_a_antiga_depois_de_instalar():
-    script = auto_updater.build_swap_script_dir(
-        99, r"C:\tmp\novo\nfse_converter_gui", r"C:\apps\nfse_converter_gui")
-    i_instala = script.index(r'move /Y "C:\tmp\novo\nfse_converter_gui"')
-    i_apaga = script.index("rmdir /s /q")
-    assert i_instala < i_apaga
+def test_troca_onedir_so_descarta_a_antiga_depois_de_instalar():
+    script, _ = _troca()
+    instalar = script.split(":zip_instalar")[1]
+    assert instalar.index('move /Y "!NFSE_UPD_NOVO!" "!NFSE_UPD_ATUAL!"') < \
+        instalar.index('rmdir /s /q "!NFSE_UPD_ANTIGA!"')
 
 
-def test_swap_onedir_relanca_o_executavel_de_dentro_da_pasta():
-    script = auto_updater.build_swap_script_dir(
-        99, r"C:\tmp\novo\nfse_converter_gui", r"C:\apps\nfse_converter_gui")
-    assert r'"C:\apps\nfse_converter_gui\nfse_converter_gui.exe"' in script
+def test_troca_relanca_o_executavel_de_dentro_da_pasta():
+    script, variaveis = _troca()
+    assert variaveis["NFSE_UPD_EXE"] == r"C:\apps\nfse_converter_gui\nfse_converter_gui.exe"
+    assert variaveis["NFSE_UPD_DIR"] == r"C:\apps\nfse_converter_gui"
+    assert 'start "" /D "!NFSE_UPD_DIR!" "!NFSE_UPD_EXE!"' in script
 
 
 # ------------------------------------------------------- relato de falha
@@ -251,7 +244,7 @@ def test_extrair_zip_recusa_zip_sem_a_pasta_esperada(tmp_path):
     with zipfile.ZipFile(z, "w") as f:
         f.writestr("outra_coisa/leiame.txt", "nada a ver")
     with pytest.raises(IOError):
-        auto_updater.extrair_zip_para_temp(str(z))
+        auto_updater.extrair_zip_para_temp(str(z), destino_base=str(tmp_path))
 
 
 def test_extrair_zip_recusa_pasta_sem_o_executavel(tmp_path):
@@ -261,7 +254,7 @@ def test_extrair_zip_recusa_pasta_sem_o_executavel(tmp_path):
     with zipfile.ZipFile(z, "w") as f:
         f.writestr("nfse_converter_gui/_internal/algo.dll", "x")
     with pytest.raises(IOError):
-        auto_updater.extrair_zip_para_temp(str(z))
+        auto_updater.extrair_zip_para_temp(str(z), destino_base=str(tmp_path))
 
 
 def test_extrair_zip_devolve_a_pasta_do_app(tmp_path):
@@ -271,6 +264,6 @@ def test_extrair_zip_devolve_a_pasta_do_app(tmp_path):
     with zipfile.ZipFile(z, "w") as f:
         f.writestr("nfse_converter_gui/nfse_converter_gui.exe", "MZ")
         f.writestr("nfse_converter_gui/_internal/algo.dll", "x")
-    pasta = auto_updater.extrair_zip_para_temp(str(z))
+    pasta = auto_updater.extrair_zip_para_temp(str(z), destino_base=str(tmp_path))
     assert os.path.basename(pasta) == "nfse_converter_gui"
     assert os.path.exists(os.path.join(pasta, "nfse_converter_gui.exe"))

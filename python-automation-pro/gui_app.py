@@ -52,11 +52,13 @@ def main(page: ft.Page):
         def run():
             try:
                 # O asset depende do formato desta instalação: pasta (onedir)
-                # baixa o .zip, executável único (onefile) baixa o .exe.
+                # baixa o instalador (ou, na falta dele, o .zip); executável
+                # único (onefile) baixa o .exe.
                 asset, tipo = auto_updater.find_update_asset(release)
                 if not asset:
                     progress_dialog.open = False
-                    esperado = (".zip" if auto_updater.is_onedir() else ".exe")
+                    esperado = ("instalador nem o .zip" if auto_updater.is_onedir()
+                                else ".exe")
                     page.snack_bar = ft.SnackBar(ft.Text(
                         f"Release encontrado, mas sem o {esperado} anexado como asset."))
                     page.snack_bar.open = True
@@ -75,7 +77,11 @@ def main(page: ft.Page):
                     page.update()
                     return
 
-                progress_dialog_text.value = "Reiniciando com a nova versão..."
+                progress_dialog_text.value = (
+                    "Instalando a nova versão. O conversor vai fechar e abrir "
+                    "sozinho em alguns segundos." if tipo != "setup" else
+                    "Instalando a nova versão. O conversor vai fechar, o "
+                    "instalador mostra o andamento e o conversor abre sozinho no fim.")
                 page.update()
                 auto_updater.apply_update_and_restart(dest, tipo)
             except Exception as ex:
@@ -155,7 +161,9 @@ def main(page: ft.Page):
         """Restos de atualizações antigas em %TEMP% (um .exe baixado e não
         instalado ocupa mais de 100 MB). Em segundo plano, sem incomodar."""
         try:
-            auto_updater.limpar_restos_de_updates()
+            auto_updater.limpar_restos_de_updates(
+                pasta_da_instalacao=(auto_updater.pasta_do_app()
+                                     if auto_updater.is_frozen() else None))
         except Exception:
             pass
 
