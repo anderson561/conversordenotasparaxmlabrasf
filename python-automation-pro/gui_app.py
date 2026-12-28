@@ -52,11 +52,13 @@ def main(page: ft.Page):
         def run():
             try:
                 # O asset depende do formato desta instalação: pasta (onedir)
-                # baixa o .zip, executável único (onefile) baixa o .exe.
+                # baixa o instalador (ou, na falta dele, o .zip); executável
+                # único (onefile) baixa o .exe.
                 asset, tipo = auto_updater.find_update_asset(release)
                 if not asset:
                     progress_dialog.open = False
-                    esperado = (".zip" if auto_updater.is_onedir() else ".exe")
+                    esperado = ("instalador nem o .zip" if auto_updater.is_onedir()
+                                else ".exe")
                     page.snack_bar = ft.SnackBar(ft.Text(
                         f"Release encontrado, mas sem o {esperado} anexado como asset."))
                     page.snack_bar.open = True

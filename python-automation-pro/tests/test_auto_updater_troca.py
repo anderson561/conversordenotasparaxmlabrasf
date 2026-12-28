@@ -13,10 +13,17 @@ API do GitHub. Três defeitos empilhados no script de troca da v1.13.0:
 3. os caminhos iam gravados dentro do .bat em ANSI, e o `cmd` lê em OEM:
    "ção" virava lixo.
 
-Estes testes EXECUTAM o script de verdade (Windows) numa pasta temporária,
-com o "aplicativo" sendo uma cópia do `pythonw.exe` que registra a própria
-partida (via `sitecustomize`) — assim dá para provar que a versão nova foi
-relançada, e com o ambiente limpo.
+Quase todos os testes aqui são estáticos (texto do script, variáveis,
+escolha da rota) e não executam nada. Os três da seção "execução real"
+EXECUTAM o script numa pasta temporária, com o "aplicativo" sendo uma cópia
+do `pythonw.exe` renomeada para `nfse_converter_gui.exe` que registra a
+própria partida — e isso é exatamente o que um antivírus de comportamento
+reconhece como malware: o Bitdefender do usuário matou a suíte no meio
+(28/12/2026, "ATC.SuspiciousBehavior" no app falso dentro de
+`%TEMP%\pytest-of-...\test_troca_de_pasta_de_verdade0`), e ela saiu com
+código 0 e sem a linha de resumo. Por isso ficam DESLIGADOS por padrão e só
+rodam com `NFSE_TESTES_TROCA_REAL=1`, numa máquina preparada para isso (sem
+antivírus de comportamento, ou com exclusão para a pasta temporária).
 """
 import glob
 import os
@@ -32,7 +39,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.utils import auto_updater  # noqa: E402
 
-so_windows = pytest.mark.skipif(os.name != "nt", reason="script .bat do Windows")
+ENV_TROCA_REAL = "NFSE_TESTES_TROCA_REAL"
+troca_real = pytest.mark.skipif(
+    os.name != "nt" or os.environ.get(ENV_TROCA_REAL) != "1",
+    reason=(f"executa o .bat de verdade com um app falso (cópia renomeada do "
+            f"pythonw) que antivírus de comportamento tratam como malware; "
+            f"desligado por padrão — rode com {ENV_TROCA_REAL}=1 no Windows, "
+            f"numa máquina sem antivírus de comportamento"))
 
 
 # ----------------------------------------------------------- texto do script
@@ -73,13 +86,53 @@ def test_variaveis_vazias_sao_omitidas():
     assert "NFSE_UPD_LIMPAR_DIR" not in variaveis
 
 
-def test_modo_setup_roda_o_instalador_silencioso_na_mesma_pasta():
-    script, variaveis = auto_updater.montar_troca(
+def _troca_setup():
+    return auto_updater.montar_troca(
         "setup", [1], r"C:\t\setup.exe", r"C:\apps\Conversor", r"C:\apps\Conversor\a.exe")
-    setup = script.split(":modo_setup")[1].split(":sucesso")[0]
-    assert 'start "" /wait "!NFSE_UPD_NOVO!" /SILENT /SUPPRESSMSGBOXES' in setup
-    assert '/DIR="!NFSE_UPD_ATUAL!"' in setup
-    assert '"!RC!"=="0"' in setup
+
+
+def test_modo_setup_roda_o_instalador_silencioso_na_mesma_pasta():
+    script, variaveis = _troca_setup()
+    assert script is auto_updater.SCRIPT_SETUP
+    assert 'start "" /wait "!NFSE_UPD_NOVO!" /SILENT /SUPPRESSMSGBOXES' in script
+    assert '/DIR="!NFSE_UPD_ATUAL!"' in script
+    assert '"!RC!"=="0"' in script
+    assert variaveis["NFSE_UPD_ATUAL"] == r"C:\apps\Conversor"
+
+
+def test_script_do_setup_e_o_minimo_sem_mexer_em_arquivo_do_app():
+    """Rota preferida: espera, roda o setup e relança. Nada de renomear pasta,
+    mover executável ou o script se apagar — o que antivírus de comportamento
+    associam a malware. Quem mexe nos arquivos é o instalador."""
+    s = auto_updater.SCRIPT_SETUP
+    s.encode("ascii")
+    assert ":\\" not in s and "|" not in s and "timeout" not in s.lower()
+    assert "%NFSE_UPD_" not in s
+    for proibido in ("move ", "ren ", "rename ", "rmdir", "xcopy", "robocopy",
+                     "copy ", "%~f0"):
+        assert proibido not in s.lower(), proibido
+    assert "del " not in s.replace('del /f /q "!NFSE_UPD_TL!"', "").replace(
+        'del /f /q "!NFSE_UPD_FALHA!"', "").replace(
+        'del /f /q "!NFSE_UPD_LIMPAR_ARQ!"', "")
+    assert "modo_zip" not in s and "modo_exe" not in s
+
+
+def test_script_do_setup_espera_o_pid_e_relanca_mesmo_se_falhar():
+    s = auto_updater.SCRIPT_SETUP
+    assert s.index(":esperar") < s.index("/SILENT")
+    assert 'tasklist /FI "PID eq %1"' in s
+    falhou = s.split('if "!RC!"=="0" goto sucesso')[1].split(":sucesso")[0]
+    assert 'call :falha "O instalador' in falhou and "goto lancar" in falhou
+    assert 'start "" /D "!NFSE_UPD_DIR!" "!NFSE_UPD_EXE!"' in s
+    assert 'call :log "executando o instalador"' in s
+
+
+def test_troca_manual_nao_carrega_mais_o_modo_setup():
+    """A reserva (zip/exe) e a rota do instalador são scripts separados."""
+    assert "modo_setup" not in auto_updater.SCRIPT_TROCA
+    assert "/SILENT" not in auto_updater.SCRIPT_TROCA
+    script, _ = auto_updater.montar_troca("zip", [1], "n", "a", r"C:\a\b.exe")
+    assert script is auto_updater.SCRIPT_TROCA
 
 
 # ---------------------------------------------------- como o script é iniciado
@@ -135,6 +188,7 @@ def test_iniciar_troca_sem_permissao_de_breakaway_tenta_sem_a_flag(tmp_path, mon
 
 
 # ------------------------------------------------- execução real do script
+# DESLIGADOS por padrão (ver o topo do arquivo e `troca_real`).
 def _em_venv():
     return sys.prefix != sys.base_prefix
 
@@ -216,7 +270,7 @@ def _log(tmp, ref):
     return p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
 
 
-@so_windows
+@troca_real
 def test_troca_de_pasta_de_verdade_espera_o_app_troca_e_relanca_a_nova(cenario, monkeypatch):
     tmp, marcador, raiz = cenario
     atual = raiz / "nfse_converter_gui"
@@ -257,7 +311,7 @@ def test_troca_de_pasta_de_verdade_espera_o_app_troca_e_relanca_a_nova(cenario, 
     assert not (tmp / "nfse_update_1.bat").exists()
 
 
-@so_windows
+@troca_real
 def test_pasta_travada_relanca_a_versao_antiga_e_conta_o_motivo(cenario, monkeypatch):
     tmp, marcador, raiz = cenario
     atual = raiz / "nfse_converter_gui"
@@ -285,7 +339,7 @@ def test_pasta_travada_relanca_a_versao_antiga_e_conta_o_motivo(cenario, monkeyp
     assert (atual / "VERSAO").read_text(encoding="utf-8") == "antiga"
 
 
-@so_windows
+@troca_real
 def test_troca_do_executavel_unico(cenario):
     tmp, marcador, raiz = cenario
     pasta = raiz / "app"
@@ -306,7 +360,7 @@ def test_troca_do_executavel_unico(cenario):
 # ------------------------------------------------------------- extração
 def _zip_ok(caminho):
     with zipfile.ZipFile(caminho, "w") as z:
-        z.writestr("nfse_converter_gui/nfse_converter_gui.exe", "MZ")
+        z.writestr("nfse_converter_gui/nfse_converter_gui.exe", "texto, nao executavel")
         z.writestr("nfse_converter_gui/_internal/algo.dll", "x")
 
 
@@ -340,7 +394,7 @@ def test_faxina_apaga_pastas_de_extracao_velhas(tmp_path, monkeypatch):
     monkeypatch.setattr(auto_updater.tempfile, "gettempdir", lambda: str(tmp_path))
     cheia = tmp_path / "nfse_update_abc123"
     (cheia / "nfse_converter_gui" / "_internal").mkdir(parents=True)
-    (cheia / "nfse_converter_gui" / "nfse_converter_gui.exe").write_bytes(b"x" * 100)
+    (cheia / "nfse_converter_gui" / "nfse_converter_gui.exe").write_bytes(b"t" * 100)
     vazia = tmp_path / "nfse_update_vazia"
     vazia.mkdir()
     for p in (cheia, vazia):
@@ -394,25 +448,79 @@ def _release():
         "nfse_converter_gui.zip", "nfse_converter_gui.exe", "nfse_converter_setup.exe")]}
 
 
-def test_instalado_pelo_instalador_atualiza_pelo_setup(tmp_path, monkeypatch):
-    (tmp_path / "unins000.exe").write_bytes(b"MZ")
+def _onedir(monkeypatch, pasta, *, rede=False, instalador=False):
+    """Instalação em pasta, sem executar nada: o desinstalador é um arquivo
+    de texto com o nome dele, e o disco de rede é simulado."""
+    if instalador:
+        (pasta / "unins000.exe").write_text("texto, nao executavel", encoding="utf-8")
     monkeypatch.setattr(auto_updater, "is_onedir", lambda: True)
-    monkeypatch.setattr(auto_updater, "pasta_do_app", lambda: str(tmp_path))
+    monkeypatch.setattr(auto_updater, "pasta_do_app", lambda: str(pasta))
+    monkeypatch.setattr(auto_updater, "na_rede", lambda _p: rede)
+
+
+def test_instalado_pelo_instalador_atualiza_pelo_setup(tmp_path, monkeypatch):
+    _onedir(monkeypatch, tmp_path, instalador=True)
     asset, tipo = auto_updater.find_update_asset(_release())
     assert (asset["name"], tipo) == ("nfse_converter_setup.exe", "setup")
 
 
-def test_pasta_sem_desinstalador_continua_pelo_zip(tmp_path, monkeypatch):
-    monkeypatch.setattr(auto_updater, "is_onedir", lambda: True)
-    monkeypatch.setattr(auto_updater, "pasta_do_app", lambda: str(tmp_path))
+def test_pasta_solta_do_zip_tambem_atualiza_pelo_setup(tmp_path, monkeypatch):
+    """Instalador preferido: a pasta descompactada à mão (sem unins000.exe)
+    também é atualizada pelo setup, por cima da própria pasta — sem o script
+    renomear pasta e relançar executável, o que o antivírus barrava."""
+    _onedir(monkeypatch, tmp_path)
+    asset, tipo = auto_updater.find_update_asset(_release())
+    assert (asset["name"], tipo) == ("nfse_converter_setup.exe", "setup")
+
+
+def test_release_sem_setup_cai_na_troca_manual_pelo_zip(tmp_path, monkeypatch):
+    _onedir(monkeypatch, tmp_path)
+    sem_setup = {"assets": [{"name": "nfse_converter_gui.zip"},
+                            {"name": "nfse_converter_gui.exe"}]}
+    asset, tipo = auto_updater.find_update_asset(sem_setup)
+    assert (asset["name"], tipo) == ("nfse_converter_gui.zip", "zip")
+
+
+def test_pasta_solta_na_rede_continua_pelo_zip(tmp_path, monkeypatch):
+    """L: = \\\\SRV01\\NORTE: o setup por usuário não fecha o app aberto em
+    outra máquina e a limpeza de _internal não é transacional; a troca
+    manual renomeia a pasta inteira de uma vez (ou nada muda)."""
+    _onedir(monkeypatch, tmp_path, rede=True)
     asset, tipo = auto_updater.find_update_asset(_release())
     assert (asset["name"], tipo) == ("nfse_converter_gui.zip", "zip")
+
+
+def test_pasta_na_rede_instalada_pelo_instalador_continua_pelo_setup(tmp_path, monkeypatch):
+    _onedir(monkeypatch, tmp_path, rede=True, instalador=True)
+    asset, tipo = auto_updater.find_update_asset(_release())
+    assert (asset["name"], tipo) == ("nfse_converter_setup.exe", "setup")
+
+
+def test_pasta_solta_na_rede_sem_zip_nao_atualiza(tmp_path, monkeypatch):
+    _onedir(monkeypatch, tmp_path, rede=True)
+    so_setup = {"assets": [{"name": "nfse_converter_setup.exe"}]}
+    assert auto_updater.find_update_asset(so_setup) == (None, None)
+
+
+def test_onefile_troca_o_exe_mesmo_com_setup_no_release(monkeypatch):
+    """O setup entrega uma PASTA; um .exe solto costuma morar na Área de
+    Trabalho/Downloads. Onefile segue trocando o próprio .exe."""
+    monkeypatch.setattr(auto_updater, "is_onedir", lambda: False)
+    asset, tipo = auto_updater.find_update_asset(_release())
+    assert (asset["name"], tipo) == ("nfse_converter_gui.exe", "exe")
 
 
 def test_onefile_nunca_pega_o_instalador_como_exe(monkeypatch):
     monkeypatch.setattr(auto_updater, "is_onedir", lambda: False)
     so_setup = {"assets": [{"name": "nfse_converter_setup.exe"}]}
     assert auto_updater.find_update_asset(so_setup) == (None, None)
+
+
+def test_na_rede_reconhece_caminho_unc_e_disco_local():
+    assert auto_updater.na_rede(r"\\SRV01\NORTE\nfse_converter_gui") is True
+    assert auto_updater.na_rede("//SRV01/NORTE/nfse_converter_gui") is True
+    if os.name == "nt":
+        assert auto_updater.na_rede(os.environ.get("SystemRoot", r"C:\Windows")) is False
 
 
 def test_url_de_teste_so_vale_para_a_propria_maquina(monkeypatch):

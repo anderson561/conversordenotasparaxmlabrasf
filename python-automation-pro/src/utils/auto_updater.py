@@ -10,17 +10,23 @@ build anexados — `GET /releases/latest` só enxerga Releases publicados, tags
 sozinhas não aparecem aqui. Ver "Processo de Release" em
 DOCUMENTACAO_CONVERSAO.md.
 
-Três formas de instalação, três caminhos de atualização (`find_update_asset`):
+Caminhos de atualização (`find_update_asset`):
 
-- instalada pelo **instalador** (`nfse_converter_setup.exe`, Inno Setup) ->
-  baixa o setup novo e o executa em modo silencioso por cima da instalação;
-- **pasta** (onedir, o `.zip` descompactado à mão) -> troca a pasta inteira;
+- **instalador** (`nfse_converter_setup.exe`, Inno Setup) — o PREFERIDO:
+  sempre que o Release o traz, a instalação em pasta (onedir) é atualizada
+  rodando o setup novo em modo silencioso por cima da pasta atual, tenha ela
+  vindo do instalador ou do `.zip` descompactado à mão. Exceção: pasta solta
+  num disco de rede (ver `find_update_asset`);
+- **troca manual da pasta** (`.zip`) — só de RESERVA, quando o Release não
+  traz o setup. Antivírus com análise de comportamento (ex.: Bitdefender
+  "ATC.SuspiciousBehavior") podem barrar um script que renomeia a pasta de
+  um programa e relança o executável dela — é o padrão de um malware;
 - **executável único** (onefile, instalações até a v1.7.0) -> troca o `.exe`.
 
-Em todos os casos a troca é feita por um `.bat` que roda DEPOIS que este
-processo termina (o Windows trava o que está em execução). Ver
-`SCRIPT_TROCA` para as regras que esse script precisa seguir — cada uma
-delas veio de uma falha real.
+Em todos os casos um `.bat` roda DEPOIS que este processo termina (o Windows
+trava o que está em execução): `SCRIPT_SETUP` (mínimo: espera, roda o setup,
+relança) ou `SCRIPT_TROCA` (reserva). Ver as regras que esses scripts seguem
+— cada uma delas veio de uma falha real.
 """
 import hashlib
 import os
@@ -173,26 +179,64 @@ def instalado_pelo_instalador(pasta=None):
         return False
 
 
+def na_rede(pasta):
+    """True quando `pasta` está num disco de rede: caminho UNC
+    (`\\\\SRV01\\NORTE\\...`) ou letra mapeada (`L:` -> `GetDriveTypeW`
+    devolve DRIVE_REMOTE). False fora do Windows e em qualquer falha."""
+    caminho = os.path.abspath(pasta)
+    if caminho.startswith(("\\\\", "//")):
+        return True
+    if os.name != "nt":
+        return False
+    raiz = os.path.splitdrive(caminho)[0]
+    if not raiz:
+        return False
+    try:
+        import ctypes
+        DRIVE_REMOTE = 4
+        return ctypes.windll.kernel32.GetDriveTypeW(raiz + "\\") == DRIVE_REMOTE
+    except Exception:
+        return False
+
+
 def find_update_asset(release):
     """Escolhe QUAL asset baixar, conforme o formato desta instalação, e
     devolve `(asset, tipo)` com tipo em {"setup", "zip", "exe"} — ou
     `(None, None)`.
 
-    - Instalada pelo **instalador** -> o setup novo (ele sabe atualizar por
-      cima, fechar o que estiver aberto e manter atalhos/desinstalador). Se o
-      Release não trouxer o setup, cai no .zip, que também funciona na pasta.
-    - **Pasta** (onedir) -> o .zip.
-    - **Executável único** (onefile) -> o .exe.
+    **Pasta** (onedir) — o instalador é o caminho preferido:
 
-    Não existe migração automática entre formatos: trocar um pelo outro por
-    baixo do usuário mexeria na pasta dele sem aviso. Quem quiser o instalador
-    roda o `nfse_converter_setup.exe` uma vez.
+    - Release com o setup -> `"setup"`, instalando por cima da pasta ATUAL
+      (`/DIR=`), tenha ela vindo do instalador ou do `.zip`. O setup atualiza
+      sem renomear a pasta, fecha o que estiver aberto e deixa atalho e
+      desinstalador — e não depende de um script fazendo o que antivírus de
+      comportamento confundem com malware (renomear a pasta de um programa e
+      relançar o executável dela);
+    - Release sem o setup -> `"zip"` (troca manual da pasta, a reserva).
+
+    Exceção — pasta SOLTA (sem `unins000.exe`) num disco de rede (`L:` =
+    `\\\\SRV01\\NORTE`): continua no `.zip`. O instalador é por usuário (o
+    registro de desinstalação e os atalhos ficam só no perfil de quem
+    atualizou, numa pasta que serve várias máquinas), o fechamento de
+    aplicativos dele não enxerga o conversor aberto em OUTRA máquina, e a
+    limpeza de `_internal\\` antes de copiar não é transacional: com DLLs
+    presas por outra máquina sobraria meia pasta, quebrada para todos. A troca
+    manual renomeia a pasta inteira de uma vez — ou troca tudo, ou nada muda
+    e o motivo é registrado. Se a pasta de rede JÁ veio do instalador
+    (alguém escolheu instalar lá), o setup continua sendo usado.
+
+    **Executável único** (onefile) -> o `.exe`, nunca o setup: o instalador
+    entrega uma PASTA (onedir), e a pasta de um `.exe` solto costuma ser a
+    Área de Trabalho ou Downloads — instalar ali espalharia `_internal\\` e
+    o desinstalador no meio dos arquivos do usuário, e instalar noutro lugar
+    deixaria o `.exe` velho (e os atalhos para ele) abrindo a versão antiga.
+    Sem o `.exe` no Release, nada é feito e a GUI orienta a baixar à mão.
     """
     if is_onedir():
-        if instalado_pelo_instalador():
-            asset = find_setup_asset(release)
-            if asset:
-                return asset, "setup"
+        pasta = pasta_do_app()
+        setup = find_setup_asset(release)
+        if setup and (instalado_pelo_instalador(pasta) or not na_rede(pasta)):
+            return setup, "setup"
         asset = find_zip_asset(release)
         if asset:
             return asset, "zip"
@@ -448,7 +492,6 @@ call :log "aplicativo encerrado - esperou !ESPERA! ciclos"
 if exist "!NFSE_UPD_TL!" del /f /q "!NFSE_UPD_TL!" >nul 2>&1
 if /i "!NFSE_UPD_MODO!"=="zip" goto modo_zip
 if /i "!NFSE_UPD_MODO!"=="exe" goto modo_exe
-if /i "!NFSE_UPD_MODO!"=="setup" goto modo_setup
 call :falha "Modo de atualizacao desconhecido."
 goto relancar
 
@@ -492,16 +535,6 @@ goto exe_trocar
 call :falha "Nao foi possivel substituir o executavel apos !T! tentativas: ele continua em uso - outra janela do conversor aberta, ou o antivirus examinando o arquivo."
 goto relancar
 
-:modo_setup
-call :log "executando o instalador"
-start "" /wait "!NFSE_UPD_NOVO!" /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP- /DIR="!NFSE_UPD_ATUAL!" /LOG="!NFSE_UPD_SETUP_LOG!"
-set RC=!errorlevel!
-call :log "instalador terminou com codigo !RC!"
-if "!RC!"=="0" goto sucesso
-call :falha "O instalador da nova versao terminou com erro - codigo !RC!."
->>"!NFSE_UPD_FALHA!" echo Log do instalador: !NFSE_UPD_SETUP_LOG!
-goto relancar
-
 :sucesso
 if exist "!NFSE_UPD_FALHA!" del /f /q "!NFSE_UPD_FALHA!" >nul 2>&1
 call :log "atualizacao concluida - abrindo a nova versao"
@@ -521,6 +554,80 @@ if defined NFSE_UPD_LIMPAR_DIR if exist "!NFSE_UPD_LIMPAR_DIR!" rmdir /s /q "!NF
 if defined NFSE_UPD_LIMPAR_ARQ if exist "!NFSE_UPD_LIMPAR_ARQ!" del /f /q "!NFSE_UPD_LIMPAR_ARQ!" >nul 2>&1
 call :log "fim"
 (goto) 2>nul & del /f /q "%~f0"
+exit /b 0
+
+:vivo
+tasklist /FI "PID eq %1" /FO CSV /NH >"!NFSE_UPD_TL!" 2>nul
+findstr /C:"\"%1\"" "!NFSE_UPD_TL!" >nul 2>&1
+if not errorlevel 1 set VIVO=%1
+exit /b 0
+
+:log
+>>"!NFSE_UPD_LOG!" echo %date% %time% %~1
+exit /b 0
+
+:falha
+>"!NFSE_UPD_FALHA!" echo %~1
+>>"!NFSE_UPD_FALHA!" echo Registro da tentativa: !NFSE_UPD_LOG!
+call :log "FALHA: %~1"
+exit /b 0
+"""
+
+
+# Script da rota PREFERIDA (instalador). Só o mínimo, para não parecer o que
+# não é: espera o app sair, roda o setup silencioso por cima da pasta atual e
+# relança o app — a versão nova se o setup terminou com código 0, a que
+# ficou (o Inno Setup desfaz o que copiou quando aborta) se não, com o motivo
+# em `nfse_update_falhou.log`. Nada de renomear pasta nem mover executável:
+# quem mexe nos arquivos é o instalador. Mesmas regras do SCRIPT_TROCA
+# (console oculto, sem pipe, cwd em %TEMP%, texto ASCII fixo com caminhos só
+# em `!VAR!`, log de cada passo, espera limitada). O script não se apaga: o
+# que sobra em %TEMP% (`nfse_update_*`) a faxina remove depois de 24 h.
+SCRIPT_SETUP = r"""@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+chcp 65001 >nul 2>&1
+cd /d "!NFSE_UPD_TMP!"
+call :log "inicio - atualizacao pelo instalador"
+>>"!NFSE_UPD_LOG!" echo   pids=!NFSE_UPD_PIDS!
+>>"!NFSE_UPD_LOG!" echo   instalador=!NFSE_UPD_NOVO!
+>>"!NFSE_UPD_LOG!" echo   pasta=!NFSE_UPD_ATUAL!
+set ESPERA=0
+:esperar
+set VIVO=
+for %%P in (!NFSE_UPD_PIDS!) do call :vivo %%P
+if not defined VIVO goto livre
+set /a ESPERA+=1
+if !ESPERA! GEQ 120 goto livre_forcado
+ping -n 2 127.0.0.1 >nul 2>&1
+goto esperar
+:livre_forcado
+call :log "o processo !VIVO! nao encerrou em 120 s - seguindo assim mesmo"
+:livre
+call :log "aplicativo encerrado - esperou !ESPERA! ciclos"
+if exist "!NFSE_UPD_TL!" del /f /q "!NFSE_UPD_TL!" >nul 2>&1
+call :log "executando o instalador"
+start "" /wait "!NFSE_UPD_NOVO!" /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP- /DIR="!NFSE_UPD_ATUAL!" /LOG="!NFSE_UPD_SETUP_LOG!"
+set RC=!errorlevel!
+call :log "instalador terminou com codigo !RC!"
+if "!RC!"=="0" goto sucesso
+call :falha "O instalador da nova versao terminou com erro - codigo !RC!. A versao anterior continua instalada."
+>>"!NFSE_UPD_FALHA!" echo Log do instalador: !NFSE_UPD_SETUP_LOG!
+call :log "abrindo a versao que ficou instalada"
+goto lancar
+:sucesso
+if exist "!NFSE_UPD_FALHA!" del /f /q "!NFSE_UPD_FALHA!" >nul 2>&1
+call :log "atualizacao concluida - abrindo a nova versao"
+:lancar
+if exist "!NFSE_UPD_EXE!" goto lancar_ok
+call :falha "O executavel do aplicativo nao foi encontrado depois da atualizacao."
+>>"!NFSE_UPD_FALHA!" echo Esperado em: !NFSE_UPD_EXE!
+goto limpar
+:lancar_ok
+start "" /D "!NFSE_UPD_DIR!" "!NFSE_UPD_EXE!"
+call :log "aplicativo relancado - codigo !errorlevel!"
+:limpar
+if defined NFSE_UPD_LIMPAR_ARQ if exist "!NFSE_UPD_LIMPAR_ARQ!" del /f /q "!NFSE_UPD_LIMPAR_ARQ!" >nul 2>&1
+call :log "fim"
 exit /b 0
 
 :vivo
@@ -562,8 +669,9 @@ def montar_troca(modo, pids, novo, atual, exe, *, antiga="", limpar_dir="",
     `modo` em {"zip", "exe", "setup"}; `pids` os processos a esperar;
     `novo` = pasta nova (zip) / .exe novo (exe) / instalador (setup);
     `atual` = pasta da instalação (zip/setup) ou o .exe atual (exe);
-    `exe` = o executável a relançar no fim. O script é sempre `SCRIPT_TROCA`
-    (texto fixo, ASCII); tudo que varia vai nas variáveis de ambiente.
+    `exe` = o executável a relançar no fim. O script é `SCRIPT_SETUP` no
+    modo "setup" e `SCRIPT_TROCA` nos demais (texto fixo, ASCII); tudo que
+    varia vai nas variáveis de ambiente.
     Variáveis vazias são omitidas (no `cmd` elas contariam como definidas).
     """
     tmp = tmp or tempfile.gettempdir()
@@ -585,7 +693,8 @@ def montar_troca(modo, pids, novo, atual, exe, *, antiga="", limpar_dir="",
         "NFSE_UPD_LIMPAR_ARQ": limpar_arq,
         "NFSE_UPD_TENTATIVAS": str(tentativas),
     }
-    return SCRIPT_TROCA, {k: v for k, v in variaveis.items() if v}
+    script = SCRIPT_SETUP if modo == "setup" else SCRIPT_TROCA
+    return script, {k: v for k, v in variaveis.items() if v}
 
 
 def iniciar_troca(script, variaveis, pid_ref=None):
