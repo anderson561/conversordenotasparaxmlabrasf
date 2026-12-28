@@ -2,6 +2,7 @@ from src.main import run_conversion, run_batch_conversion, run_contrato_conversi
 from src.models.contrato_locacao_model import ContratoLocacao, EntidadeContrato
 from src.utils.pdf_senha import PdfSenhaError
 from src.utils.erros import NenhumCteOsError
+from src.utils.tesseract_config import TesseractIndisponivelError
 import argparse
 import sys
 import json
@@ -75,7 +76,8 @@ def main(argv=None):
         run_contrato_conversion(contrato, args.output)
 
     elif args.batch:
-        # PDF protegido sem senha / com senha errada falha só aquele arquivo (relatório final).
+        # PDF protegido sem senha / com senha errada, ou escaneado sem Tesseract,
+        # falha só aquele arquivo (relatório final).
         run_batch_conversion(args.batch, args.output, output_format=args.format, password=args.password)
     else:
         selected_pages = None
@@ -86,7 +88,7 @@ def main(argv=None):
         try:
             run_conversion(args.input, args.output, output_format=args.format,
                            selected_pages=selected_pages, password=args.password)
-        except (PdfSenhaError, NenhumCteOsError) as ex:
+        except (PdfSenhaError, NenhumCteOsError, TesseractIndisponivelError) as ex:
             sys.exit(f"[ERRO] {ex}")  # mensagem clara em stderr, código de saída 1, sem traceback
 
 

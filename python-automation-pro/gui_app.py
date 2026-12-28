@@ -12,6 +12,7 @@ from src.gui_selecao import (
 from src.models.contrato_locacao_model import ContratoLocacao, EntidadeContrato
 from src.version import APP_VERSION
 from src.utils import auto_updater
+from src.utils import tesseract_config
 from src.utils.erros import descrever_erro
 from src.utils.pdf_senha import ColetorDeSenhas, pdf_desprotegido, pdf_protegido
 
@@ -173,6 +174,46 @@ def main(page: ft.Page):
     # Checagem automática ao abrir, sem bloquear a UI nem incomodar se
     # o GitHub estiver fora do ar / sem Release publicado ainda.
     verificar_atualizacoes(silencioso=True)
+
+    # ---------------------------------------------------------------
+    # Aviso de Tesseract OCR ausente (ou sem os idiomas por/eng)
+    # ---------------------------------------------------------------
+    # O Tesseract não vai no instalador: sem ele, PDF escaneado não converte.
+    # Faixa laranja (mesma cor dos avisos "Atenção") que NÃO bloqueia o uso -
+    # PDF digital segue convertendo normalmente. A verificação roda em
+    # segundo plano (executa `tesseract --list-langs`), sem atrasar a janela.
+    aviso_tesseract_texto = ft.Text("", color="white", size=12, expand=True)
+
+    def fechar_aviso_tesseract(e):
+        aviso_tesseract.visible = False
+        page.update()
+
+    aviso_tesseract = ft.Container(
+        content=ft.Row([
+            ft.Icon(ft.icons.WARNING_AMBER, color="white"),
+            aviso_tesseract_texto,
+            ft.IconButton(ft.icons.CLOSE, icon_color="white", tooltip="Fechar aviso",
+                          on_click=fechar_aviso_tesseract),
+        ], vertical_alignment=ft.CrossAxisAlignment.START),
+        bgcolor=ft.colors.ORANGE_800,
+        border_radius=8,
+        padding=10,
+        visible=False,
+    )
+
+    def verificar_tesseract_ao_abrir():
+        try:
+            aviso = tesseract_config.texto_aviso_tesseract(tesseract_config.verificar_tesseract())
+        except Exception as ex:  # diagnóstico nunca derruba a GUI
+            print(f"[AVISO] Não foi possível verificar o Tesseract OCR: {descrever_erro(ex)}")
+            return
+        if not aviso:
+            return
+        aviso_tesseract_texto.value = aviso
+        aviso_tesseract.visible = True
+        page.update()
+
+    threading.Thread(target=verificar_tesseract_ao_abrir, daemon=True).start()
 
     # ---------------------------------------------------------------
     # Componentes de UI — Seleção de arquivos PDF
@@ -726,6 +767,10 @@ def main(page: ft.Page):
                             nfse_list, _ = separar_por_formato(nfse_list, format_dropdown.value)
                             analise = analise_de_notas(caminho, nfse_list)
                             add_log(f"    {nome}: {len(analise.notas)} nota(s) válida(s)")
+                        except tesseract_config.TesseractIndisponivelError as ex:
+                            # Sem "será convertido inteiro": a conversão deste
+                            # PDF vai falhar com a mesma mensagem, em vermelho.
+                            analise = AnaliseArquivo(caminho=caminho, erro=descrever_erro(ex))
                         except Exception as ex:
                             msg = (f"[AVISO] {nome}: não foi possível pré-analisar as páginas "
                                    f"para oferecer seleção ({descrever_erro(ex)}); será convertido inteiro.")
@@ -942,6 +987,10 @@ def main(page: ft.Page):
                         dialog.open = True
                         page.update()
                         return
+                except tesseract_config.TesseractIndisponivelError:
+                    # PDF escaneado sem Tesseract: `do_run()` falha com a
+                    # mensagem clara ([ERRO] no log); não há o que pré-analisar.
+                    pass
                 except Exception as ex:
                     # Antes: `pass` silencioso — qualquer exceção na pré-checagem
                     # (ex.: falha de OCR ao pré-analisar o PDF) fazia a tela de
@@ -992,6 +1041,7 @@ def main(page: ft.Page):
     page.add(
         ft.Column([
             ft.Text("Conversor NFS-e / Contratos", size=24, weight=ft.FontWeight.BOLD),
+            aviso_tesseract,
             ft.Divider(),
             ft.Row([format_dropdown]),
             pdf_panel,
