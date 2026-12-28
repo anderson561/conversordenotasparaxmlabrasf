@@ -1360,23 +1360,50 @@ técnico/scriptado, sem UI para mostrar avisos).
   "Processo de Release" abaixo, é um passo manual novo.
 - **Comparação de versão**: SemVer simples (`(major, minor, patch)`), tolera
   prefixo `v` (`v1.4.0` vs `1.3.0`).
-- **Dois formatos de instalação, dois assets** (desde a v1.8.0): a instalação
-  em **pasta** (onedir) se atualiza pelo `nfse_converter_gui.zip`; a de
-  **executável único** (onefile), pelo `nfse_converter_gui.exe`.
-  `is_onedir()` distingue os dois comparando `sys._MEIPASS` com a pasta do
-  executável — em onedir o `_MEIPASS` é o `_internal/` ao lado do `.exe`; em
-  onefile é o `_MEIxxxxx` sorteado no `%TEMP%`. **Não há migração automática
-  de um formato para o outro**: são instalações de formato diferente, e trocar
-  isso por baixo do usuário mexeria na pasta dele sem aviso. Quem está em
-  onefile migra baixando o `.zip` uma vez, quando quiser.
-- **A troca insiste e, se não der, avisa**: o `.bat` auxiliar tenta o `move`
-  10 vezes, espaçadas de 2 s (o Windows trava o que está em execução — basta
-  uma segunda janela do app aberta). Esgotadas as tentativas, escreve o motivo
-  em `%TEMP%\nfse_update_falhou.log`, que o app lê e mostra na abertura
-  seguinte. Antes, uma única tentativa: quando falhava, o `start` relançava o
-  binário **antigo** e nada indicava que a atualização não tinha acontecido —
-  foi o que houve com a v1.7.0 nesta máquina. Na variante onedir, a pasta
-  atual é renomeada antes e restaurada se a instalação da nova falhar no meio.
+- **Três formatos de instalação, três assets** (desde a v1.14.0): a feita
+  pelo **instalador** (`unins000.exe` na pasta, `instalado_pelo_instalador()`)
+  se atualiza baixando o `nfse_converter_setup.exe` novo e rodando-o com
+  `/SILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /DIR=<pasta atual>` (sem o
+  setup no Release, cai no `.zip`); a em **pasta** (onedir) pelo
+  `nfse_converter_gui.zip`; a de **executável único** (onefile), pelo
+  `nfse_converter_gui.exe`. `is_onedir()` distingue pasta de executável único
+  comparando `sys._MEIPASS` com a pasta do executável. **Não há migração
+  automática de um formato para o outro**: quem quiser o instalador roda o
+  setup uma vez.
+- **Script de troca (reescrito em 28/12/2026)** — `SCRIPT_TROCA` +
+  `montar_troca()` + `iniciar_troca()`. Até a v1.13.0 a atualização baixava,
+  mostrava "Reiniciando com a nova versão..." e **nunca reiniciava**:
+  reproduzido com executáveis PyInstaller reais e servidor local, o `.bat`
+  parava na primeira linha porque, iniciado com `DETACHED_PROCESS` (sem
+  console), o `tasklist` não escreve nada e `tasklist | find "<pid>"` trava
+  para sempre; além disso o `cmd` herdava como diretório de trabalho a pasta
+  da instalação (que ele mesmo tentaria renomear) e os caminhos iam gravados
+  no `.bat` em ANSI, lidos em OEM. Regras atuais, cada uma por uma falha real:
+  console **oculto** (`CREATE_NO_WINDOW` + `CREATE_NEW_PROCESS_GROUP`, e
+  `CREATE_BREAKAWAY_FROM_JOB` quando permitido) — nunca `DETACHED_PROCESS`;
+  `cwd` = `%TEMP%`; `cmd /d`; texto **ASCII fixo**, todo caminho por variável
+  de ambiente `NFSE_UPD_*` expandida como `!VAR!` (imune a acento, `( ) & ^`);
+  sem pipe (saída do `tasklist` em arquivo, lida pelo `findstr`) e sem
+  `timeout` (espera com `ping`); espera de até 120 s pelos PIDs (em onefile
+  também o do bootloader, `pid_do_bootloader()`); 15 tentativas de troca;
+  cada passo em `%TEMP%\nfse_update_<pid>.log`; e **toda saída relança o
+  app** — a versão nova, ou a anterior com o motivo em
+  `%TEMP%\nfse_update_falhou.log`, que a GUI mostra ao abrir. Na troca de
+  pasta, a atual é renomeada para `<pasta>.anterior_<pid>` e restaurada se a
+  nova não entrar; o `.zip` é extraído **ao lado da instalação**
+  (`.nfse_update_*`, mesmo disco — `move` de pasta não atravessa de `L:`
+  para `C:`). O ambiente passado adiante não leva as variáveis `_PYI_*` do
+  bootloader e leva `PYINSTALLER_RESET_ENVIRONMENT=1`, para a versão
+  relançada nascer como instância nova. Testado executando o script de
+  verdade em `tests/test_auto_updater_troca.py`.
+- **Teste de ponta a ponta sem tocar no GitHub**: a variável
+  `NFSE_UPDATER_API_URL` aponta a consulta para um servidor local que imita
+  `/releases/latest` (com `digest` sha256 dos assets). Só é aceita para
+  `127.0.0.1`/`localhost`/`::1`; sem ela nada muda.
+- **Compatibilidade**: quem está na v1.13.0 ou anterior (pasta ou executável único) usa o
+  atualizador ANTIGO para baixar a v1.14.0 e trava do mesmo jeito — essa
+  passagem é feita uma vez à mão (setup ou `.zip`). Os nomes dos assets
+  `nfse_converter_gui.zip`/`.exe` continuam os mesmos.
 - **Os processos filhos são encerrados antes da saída**: o `flet.exe` que
   desenha a interface roda de dentro do `%TEMP%\_MEIxxxxx` (em onefile) e o
   mantinha travado depois do `os._exit(0)`, fazendo a limpeza do bootloader
@@ -1384,18 +1411,18 @@ técnico/scriptado, sem UI para mostrar avisos).
   tinham se acumulado. São enumerados pelo snapshot Toolhelp32 via `ctypes`
   (`psutil` não está instalado, `wmic` saiu do Windows 11) e encerrados **um a
   um, nunca pela árvore**: o próprio `.bat` de troca é filho deste processo, e
-  um `taskkill /T` no próprio PID levaria ele junto.
+  um `taskkill /T` no próprio PID levaria ele junto. Desde a v1.14.0 os
+  filhos são **anotados antes** e encerrados **depois** de o script de troca
+  já estar rodando — se ele não puder ser iniciado, a janela continua
+  aberta, com o erro.
 - **Aplicação**: quando há versão nova, mostra um diálogo
   ("Nova versão disponível: vX.Y.Z" / "Atualizar agora" / "Depois") — a
   checagem é automática, mas a substituição do arquivo **pede confirmação
   explícita do usuário** antes de agir (não troca o .exe em execução sem
-  avisar). Ao confirmar: baixa o asset `.exe` do Release (com barra de
+  avisar). Ao confirmar: baixa o asset adequado do Release (com barra de
   progresso), e como o Windows trava o arquivo do processo em execução, a
-  troca de fato é feita por um `.bat` auxiliar gerado em tempo de execução
-  (sem precisar de um 2º executável compilado) que aguarda o PID atual
-  sumir da `tasklist`, move o novo `.exe` por cima do antigo, relança o app
-  e se autodeleta — o app encerra com `os._exit(0)` assim que o `.bat` é
-  lançado (desanexado), para soltar o lock do arquivo o quanto antes.
+  troca de fato é feita pelo script de troca descrito acima; o app encerra
+  com `os._exit(0)` assim que ele é iniciado, para soltar os arquivos.
 - **Integridade do download (desde 25/11/2026, débito DT-12)**: antes de
   instalar, o SHA-256 do arquivo baixado é comparado com o campo `digest`
   (`sha256:<hex>`) que a API do GitHub publica para cada asset do Release.
@@ -1418,7 +1445,7 @@ técnico/scriptado, sem UI para mostrar avisos).
 | comando | o que faz |
 | --- | --- |
 | `build.bat` | GUI em pasta (onedir) + CLI — o do dia a dia |
-| `build.bat release` | o acima + `nfse_converter_gui.zip` + `nfse_converter_gui.exe` (onefile), que são os dois assets do Release |
+| `build.bat release` | o acima + `nfse_converter_gui.zip` + `nfse_converter_gui.exe` (onefile) + `nfse_converter_setup.exe` (instalador), que são os três assets do Release |
 | `build.bat limpo` | descarta o cache em `build\` e refaz do zero |
 
 Três coisas que parecem detalhe e não são:
@@ -1459,6 +1486,33 @@ UTF-16 do `.venv` compartilhado, com scipy, pandas e afins. Ambiente novo:
 `pip install -r requirements-dev.txt`. O build não lê nenhum dos dois: usa o
 que estiver instalado no `.venv`.
 
+### Instalador (Inno Setup)
+
+`installer/nfse_converter.iss` (Inno Setup 6), compilado por
+`tools/build_installer.py` — chamado pelo `build.bat release`, ou sozinho:
+`.venv\Scripts\python.exe tools\build_installer.py [--fonte DIR] [--saida DIR]`.
+O script acha o `ISCC.exe` (variável `ISCC`, PATH, ou as instalações padrão
+em `%LOCALAPPDATA%\Programs\Inno Setup 6` / Program Files) e passa
+`/DAppVersion` lido de `src/version.py` — fonte única; o `.iss` não tem
+versão e recusa compilar sem ela. `--versao` existe só para builds de teste.
+
+- **Por usuário, sem administrador** (`PrivilegesRequired=lowest`, sem
+  override): pasta `%LOCALAPPDATA%\Programs\Conversor NFS-e`, registro em
+  HKCU. É o que deixa o atualizador trocar os arquivos sem UAC.
+- **AppId fixo** `{5704F113-3CA2-442B-82CC-FBD95B6CD612}` — nunca mudar: é
+  por ele que a versão nova atualiza a instalada (mesma pasta, atalhos e
+  desinstalador).
+- Atalho no Menu Iniciar, na área de trabalho opcional (tarefa
+  `desktopicon`, desmarcada), desinstalador, `CloseApplications=yes`,
+  português (`BrazilianPortuguese.isl`).
+- Atualização por cima apaga só `{app}\_internal` antes de copiar (para não
+  sobrar DLL/módulo da versão anterior); o app não grava configuração na
+  pasta de instalação.
+- Em modo silencioso não abre o app (`skipifsilent`): na atualização
+  automática quem relança é o script de troca, que também registra falha.
+- Só a GUI entra: o CLI não é publicado no Release nem tem uso de usuário
+  final.
+
 ### Processo de Release
 
 `/releases/latest` só enxerga Release **publicado** — tag solta não aparece,
@@ -1470,18 +1524,29 @@ e sem Release o auto-update se comporta exatamente como "já está atualizado".
    - `nfse_converter_gui.zip` — a pasta onedir compactada (**asset principal**);
    - `nfse_converter_gui.exe` — onefile, para quem ainda tem instalação nesse
      formato se atualizar;
+   - `nfse_converter_setup.exe` — o instalador (Inno Setup 6 instalado na
+     máquina de build; sem ele o passo falha com a mensagem);
    - `nfse_converter_cli.exe` — não entra no Release.
 3. Criar a tag e dar push.
-4. Publicar o Release com **os dois** assets anexados, sem alterar os nomes:
-   são exatamente os que `find_zip_asset`/`find_exe_asset` procuram.
-   `gh release create vX.Y.Z dist\nfse_converter_gui.zip dist\nfse_converter_gui.exe --title vX.Y.Z --notes-file <arquivo>`
+4. Publicar o Release com **os três** assets anexados, sem alterar os nomes:
+   são exatamente os que `find_zip_asset`/`find_exe_asset`/`find_setup_asset`
+   procuram.
+   `gh release create vX.Y.Z dist\nfse_converter_gui.zip dist\nfse_converter_gui.exe dist\nfse_converter_setup.exe --title vX.Y.Z --notes-file <arquivo>`
    já publica direto (não fica draft nem pre-release, que `/releases/latest`
    ignora).
 5. Conferir no ar, sem confiar na saída do `gh`: bater em `/releases/latest` e
    rodar `auto_updater.is_newer(tag, versao_antiga)`. Conferir também que os
-   dois assets trazem `digest` (`gh api repos/<dono>/<repo>/releases/latest
+   três assets trazem `digest` (`gh api repos/<dono>/<repo>/releases/latest
    --jq '.assets[] | [.name, .digest]'`): sem ele, o auto-updater recusa a
    atualização e manda o usuário baixar manualmente.
+
+⚠️ **v1.14.0 (primeiro release com o atualizador corrigido e o instalador)**:
+nas notas do Release, avisar que quem está na v1.13.0 ou anterior deve
+instalar esta versão uma vez à mão (rodar o `nfse_converter_setup.exe` ou
+descompactar o `.zip`): o atualizador dessas versões trava em "Reiniciando
+com a nova versão...". Provar antes de publicar com o ciclo local: setup da
+versão anterior instalado numa pasta de teste, servidor local imitando
+`/releases/latest` e `NFSE_UPDATER_API_URL` apontando para ele.
 
 ⚠️ Publicar só o `.zip` deixaria sem caminho de atualização toda instalação
 onefile anterior à v1.8.0 — o `auto_updater` delas procura um asset chamado
