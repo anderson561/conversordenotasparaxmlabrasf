@@ -131,9 +131,10 @@ def test_apply_update_and_restart_recusa_fora_do_exe_empacotado():
         auto_updater.apply_update_and_restart("qualquer.exe")
 
 
-def test_build_swap_script_contem_pid_e_caminhos():
-    script = auto_updater.build_swap_script(1234, "C:\\tmp\\novo.exe", "C:\\app\\atual.exe")
-    assert "1234" in script
-    assert "C:\\tmp\\novo.exe" in script
-    assert "C:\\app\\atual.exe" in script
-    assert "move /Y" in script
+def test_montar_troca_leva_pid_e_caminhos_nas_variaveis():
+    script, variaveis = auto_updater.montar_troca(
+        "exe", [1234], "C:\\tmp\\novo.exe", "C:\\app\\atual.exe", "C:\\app\\atual.exe")
+    assert variaveis["NFSE_UPD_PIDS"] == "1234"
+    assert variaveis["NFSE_UPD_NOVO"] == "C:\\tmp\\novo.exe"
+    assert variaveis["NFSE_UPD_ATUAL"] == "C:\\app\\atual.exe"
+    assert 'move /Y "!NFSE_UPD_NOVO!" "!NFSE_UPD_ATUAL!"' in script

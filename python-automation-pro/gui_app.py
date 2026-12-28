@@ -75,7 +75,11 @@ def main(page: ft.Page):
                     page.update()
                     return
 
-                progress_dialog_text.value = "Reiniciando com a nova versão..."
+                progress_dialog_text.value = (
+                    "Instalando a nova versão. O conversor vai fechar e abrir "
+                    "sozinho em alguns segundos." if tipo != "setup" else
+                    "Instalando a nova versão. O conversor vai fechar, o "
+                    "instalador mostra o andamento e o conversor abre sozinho no fim.")
                 page.update()
                 auto_updater.apply_update_and_restart(dest, tipo)
             except Exception as ex:
@@ -155,7 +159,9 @@ def main(page: ft.Page):
         """Restos de atualizações antigas em %TEMP% (um .exe baixado e não
         instalado ocupa mais de 100 MB). Em segundo plano, sem incomodar."""
         try:
-            auto_updater.limpar_restos_de_updates()
+            auto_updater.limpar_restos_de_updates(
+                pasta_da_instalacao=(auto_updater.pasta_do_app()
+                                     if auto_updater.is_frozen() else None))
         except Exception:
             pass
 
