@@ -11,6 +11,15 @@ completo) ficam em arquivos próprios: [CHANGELOG_BRASILIA.md](CHANGELOG_BRASILI
 sessão, de todos os layouts/fixes entregues está em
 [DOCUMENTACAO_CONVERSAO.md](DOCUMENTACAO_CONVERSAO.md).
 
+## [Não lançado]
+
+### Adicionado
+
+- **Aviso de Tesseract OCR não instalado.** O Tesseract não vai no instalador, e sem ele PDF escaneado saía sem motivo claro: o OCR falhava em silêncio e o PDF virava "parece ser baseado em imagem/scan" (CLI com traceback), "IGNORADO" no lote ou página descartada calada num PDF misto; faltando só o idioma `eng`, a NFS-e escaneada INFRATECH nº 2026000001150 saía com XML de **valores zerados** (o recorte do ISS retido usa `eng`). Agora:
+  - `tesseract_config.verificar_tesseract()` — verificação única (em cache) de que o executável existe e responde (`tesseract --list-langs`) e de que os idiomas `por` e `eng` estão instalados;
+  - GUI: ao abrir, em segundo plano, uma faixa laranja (não bloqueia o uso) avisa quando o Tesseract não é encontrado ou está sem idioma, explicando que PDF digital converte normalmente e o que instalar (Tesseract OCR 5.x, Português e Inglês, em `C:\Program Files\Tesseract-OCR` ou `TESSERACT_CMD`);
+  - conversão (GUI e CLI): PDF/página que precisa de OCR sem Tesseract utilizável falha com `TesseractIndisponivelError` e mensagem clara — nenhum XML é gerado; na CLI, `[ERRO] ...` no stderr, código de saída 1, sem traceback; no `--batch`, só o PDF escaneado falha ("PDFs com Falha Total") e os demais seguem. Página sem imagem nenhuma (verso em branco de PDF digital) não exige o Tesseract.
+
 ## [1.14.0] - 2026-12-28
 
 ### Adicionado

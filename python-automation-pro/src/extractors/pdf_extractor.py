@@ -23,6 +23,7 @@ from ..models.nfse_models import Nfse, Entidade, Endereco, Valores
 from ..models.nfe_produto_models import NfeProduto, EntidadeNfe, ItemProduto, Transportador, ValoresNfe
 from ..models.cte_os_model import CteOS, EntidadeCte, ModalRodoviario, ImpostoCte
 from ..utils.ibge_resolver import IBGEResolver, _normaliza_nome
+from ..utils import tesseract_config as _tess_cfg
 from . import feira_nfse_nacional as _feira_nac
 from . import sp_identificador as _sp_ident
 from . import sp_discriminacao_datilografada as _sp_dat
@@ -21977,6 +21978,9 @@ class SPPdfExtractor:
                 img = Image.open(io.BytesIO(pix.tobytes("png")))
                 # Requer que os dados do idioma português ('por') estejam instalados no Tesseract
                 best_text = pytesseract.image_to_string(img, lang='por')
+                # O Tesseract de verdade rodou: ao fim do OCR, `parse_multiple`
+                # confere se o `eng` (recortes numéricos) também está instalado.
+                self._ocr_real_executado = True
                 best_score = self._score_ocr_text(best_text)
                 best_angle = 0
                 # Preservado à parte de `best_score` (que a busca de rotação
@@ -23364,7 +23368,54 @@ class SPPdfExtractor:
             return ""
         except Exception as e:
             print(f"[AVISO] Falha ao executar OCR na página {page_num + 1}: {e}")
+            # Tesseract ausente / idioma não instalado: guardado para
+            # `parse_multiple` falhar o PDF com mensagem clara (ver
+            # `_exigir_tesseract_se_falhou`) em vez de seguir sem texto.
+            status = _tess_cfg.status_do_erro_de_ocr(e)
+            if status is not None and getattr(self, '_tesseract_indisponivel', None) is None:
+                self._tesseract_indisponivel = status
             return ""
+
+    def _exigir_tesseract_se_falhou(self, onde: str, paginas_sem_texto=None) -> None:
+        """Levanta `TesseractIndisponivelError` se o OCR falhou por
+        Tesseract ausente ou sem idioma (ver `_ocr_page`). Sem isso a página
+        seguia vazia — o PDF virava "baseado em imagem/scan" sem motivo, ou
+        a página era descartada calada num lote misto — ou, quando o OCR era
+        pedido por texto digital defeituoso, seguia com esse texto ruim.
+
+        `paginas_sem_texto` (0-based): páginas que só precisavam de OCR por
+        não terem texto. Se NENHUMA delas tem imagem (ex.: verso em branco
+        de um PDF digital), não há o que escanear: segue o caminho de
+        sempre (com Tesseract o OCR também não leria nada), para PDF digital
+        continuar convertendo. None = exige o Tesseract sempre."""
+        status = getattr(self, '_tesseract_indisponivel', None)
+        if status is None:
+            return
+        if paginas_sem_texto is not None and not any(self._pagina_tem_imagem(i) for i in paginas_sem_texto):
+            return
+        raise _tess_cfg.TesseractIndisponivelError(status, onde)
+
+    def _pagina_tem_imagem(self, page_num: int) -> bool:
+        """Se a página (0-based) contém alguma imagem. Na dúvida (falha ao
+        abrir), True — o lado seguro é exigir o Tesseract."""
+        try:
+            import pymupdf
+            with pymupdf.open(self.pdf_path) as doc:
+                return bool(doc.load_page(page_num).get_images(full=True))
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _exigir_idiomas_ocr(self) -> None:
+        """Depois de um OCR real: o `por` funcionou (senão `_ocr_page` já
+        teria falhado), mas o `eng` só é usado nos recortes de reforço de
+        alguns layouts, que engolem a falha — sem ele a nota saía com
+        valores ZERADOS (INFRATECH nº 2026000001150, ISS retido lido com
+        `eng`). Confere os idiomas instalados (verificação em cache)."""
+        if not getattr(self, '_ocr_real_executado', False):
+            return
+        status = _tess_cfg.verificar_tesseract()
+        if status.disponivel and status.idiomas_faltando:
+            raise _tess_cfg.TesseractIndisponivelError(status, "este PDF")
 
     @staticmethod
     def _ocr_armac(page) -> str:
@@ -28559,7 +28610,9 @@ class SPPdfExtractor:
             return ""
 
         print(f"[*] PDF '{self.pdf_path}' sem texto detectado. Iniciando extração via OCR (Tesseract)...")
-        return "\n\x0c\n".join(self._ocr_page(i) for i in range(n_pages))
+        texto = "\n\x0c\n".join(self._ocr_page(i) for i in range(n_pages))
+        self._exigir_tesseract_se_falhou("este PDF não tem texto extraível e", range(n_pages))
+        return texto
 
     def _parse_juazeiro(self) -> Nfse:
         """NFS-e de Juazeiro/BA (LAYOUT_JUAZEIRO). Campos, conferências e
@@ -31987,11 +32040,16 @@ class SPPdfExtractor:
                     # `_texto_digital_glued_por_pagina` no `__init__`.
                     self._texto_digital_glued_por_pagina[idx] = pages[idx]
                 ocr_text = self._ocr_page(idx)
+                self._exigir_tesseract_se_falhou(
+                    f"a página {idx + 1} ({motivo})",
+                    [idx] if len(pages[idx].strip()) < OCR_MIN_CHARS else None)
                 if len(ocr_text.strip()) >= OCR_MIN_CHARS:
                     print(f"[*] Página {idx + 1} {motivo} — usando OCR.")
                     pages[idx] = ocr_text
                     self.from_ocr = True
                     paginas_via_ocr.add(idx)
+
+        self._exigir_idiomas_ocr()
 
         # São Paulo/SP escaneado: o "Identificador" (chave de 50 dígitos) do
         # anexo IBS/CBS (pág. 2) é a fonte autoverificável do número da nota
