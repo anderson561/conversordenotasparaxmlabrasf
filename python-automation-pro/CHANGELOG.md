@@ -11,6 +11,12 @@ completo) ficam em arquivos próprios: [CHANGELOG_BRASILIA.md](CHANGELOG_BRASILI
 sessão, de todos os layouts/fixes entregues está em
 [DOCUMENTACAO_CONVERSAO.md](DOCUMENTACAO_CONVERSAO.md).
 
+## [Não lançado]
+
+### Corrigido
+
+- **DANFSe v2.0 (`danfse_nacional_reforma`): tomador "não identificado" quando as colunas dele vêm depois de "SERVIÇO PRESTADO" e incidência de Dias D'Ávila/BA "não confirmada"** (`2026.11.30 - NFS 153 - JANE SILVA DE JESUS.pdf`, NFS-e MEI nº 153, JANE SILVA DE JESUS 48.602.921/0001-50 → DELTALINE SERVICOS LTDA. 01.813.680/0001-25, R$ 145,00). Nesta nota o pdfminer lê, depois de "TOMADOR / ADQUIRENTE", só o nome e o endereço; em seguida vem o título "SERVIÇO PRESTADO" e só então as colunas do tomador (CNPJ/CPF/NIF, Indicador Municipal, Telefone, Município/Sigla UF, E-mail, Código IBGE/CEP). O bloco do tomador terminava em "SERVIÇO PRESTADO": o tomador saía com CNPJ 00000000000000, município São Paulo/SP 3550308 (padrão do transformer), CEP 00000000 e o aviso "Dados do tomador não identificados". Agora, quando o bloco do tomador não tem o rótulo "CNPJ / CPF / NIF" e ele aparece logo depois, antes de "DESTINATÁRIO/INTERMEDIÁRIO DA OPERAÇÃO", esse trecho entra no bloco do tomador (sem o título e a descrição do serviço): CNPJ 01813680000125, Salvador/BA 2927408, CEP 40330533; telefone, e-mail e IM impressos como "-" seguem vazios. Na mesma nota, o aviso "Município de incidência do ISSQN "Dias D'Ávila/BA" não consta na tabela IBGE" era falso: Dias D'Ávila já estava na tabela (2910057, conferido na API do IBGE), mas a checagem não tirava o apóstrofo do nome antes de comparar; agora compara sem pontuação, como o próprio resolver. MunicipioIncidencia segue 2910057, sem o aviso.
+
 ## [1.15.0] - 2026-12-28
 
 ### Adicionado
