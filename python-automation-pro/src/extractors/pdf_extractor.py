@@ -14754,6 +14754,31 @@ class SPPdfExtractor:
             t[inicio_fim:] if m_tom else t, re.IGNORECASE)
         fim = (inicio_fim + m_fim.start()) if (m_tom and m_fim) else len(t)
 
+        # Achado real 2026-12-29 (DANFSe v2.0 digital nº 153, "NFS-e MEI", JANE
+        # SILVA DE JESUS, Dias D'Ávila/BA -> DELTALINE SERVICOS LTDA.): nesta
+        # ordem de leitura do pdfminer, depois de "TOMADOR / ADQUIRENTE" vêm
+        # só "Nome / Nome Empresarial" e "Endereço"; aí entra o título
+        # "SERVIÇO PRESTADO" (+ a descrição do código de tributação) e SÓ
+        # DEPOIS as colunas do tomador ("CNPJ / CPF / NIF", Indicador
+        # Municipal, Telefone, Município/Sigla UF, E-mail, Código IBGE/CEP),
+        # antes de "DESTINATÁRIO DA OPERAÇÃO ...". O bloco terminava em
+        # "SERVIÇO PRESTADO" e o tomador saía com CNPJ sentinela e sem
+        # município/CEP. Quando o bloco do tomador NÃO tem o rótulo do
+        # documento e ele aparece logo depois, antes do marcador de fim de
+        # verdade, esse trecho (do rótulo em diante, sem o "SERVIÇO PRESTADO"
+        # e a descrição) é anexado ao bloco/região do tomador.
+        extra_tom = ''
+        if m_tom and m_fim and re.match(r'SERVI[ÇC]O\s+PRESTADO', m_fim.group(0), re.IGNORECASE) \
+                and not re.search(r'CPF[^\n]{0,4}NIF', t[m_tom.end():fim], re.IGNORECASE):
+            m_fim_real = re.compile(
+                r'(?:DESTINAT[ÁA]RIO|INTERMEDI[ÁA]RIO)\s+DA\s+OPERA[ÇC][ÃA]O|IDENTIFICADO\s+NA\s+NFS',
+                re.IGNORECASE).search(t, fim)
+            if m_fim_real:
+                m_rot_doc = re.compile(r'^[^\S\n]*CNPJ\s*/\s*CPF\s*/\s*NIF[^\S\n]*$',
+                                       re.IGNORECASE | re.MULTILINE).search(t, fim, m_fim_real.start())
+                if m_rot_doc:
+                    extra_tom = '\n\n' + t[m_rot_doc.start():m_fim_real.start()]
+
         if is_intermediario:
             # A v1.0 dizia "INTERMEDIÁRIO DO SERVIÇO NÃO IDENTIFICADO NA
             # NFS-e"; a v2.0 diz "INTERMEDIÁRIO DA OPERAÇÃO ...". O rótulo
@@ -14813,7 +14838,7 @@ class SPPdfExtractor:
         if is_prestador:
             bloco = t[m_prest.end():m_tom.start()] if (m_prest and m_tom) else ''
         else:
-            bloco = t[m_tom.end():fim] if m_tom else ''
+            bloco = (t[m_tom.end():fim] + extra_tom) if m_tom else ''
         idx = 0 if is_prestador else 1
 
         # Região onde ficam as colunas despejadas das DUAS entidades.
@@ -14830,9 +14855,9 @@ class SPPdfExtractor:
         # plausível-porém-errado (pior que deixar em branco).
         m_int_meio = re.search(r'INTERMEDI[ÁA]RIO\s+DA\s+OPERA[ÇC][ÃA]O', t[:fim], re.IGNORECASE) if m_prest else None
         if m_prest and m_tom and m_int_meio and m_prest.start() < m_int_meio.start() < m_tom.start():
-            regiao = t[m_prest.start():m_int_meio.start()] + t[m_tom.start():fim]
+            regiao = t[m_prest.start():m_int_meio.start()] + t[m_tom.start():fim] + extra_tom
         else:
-            regiao = t[m_prest.start():fim] if m_prest else t[:fim]
+            regiao = (t[m_prest.start():fim] if m_prest else t[:fim]) + extra_tom
 
         # Achado real 2026-10-21 (DANFSe v2.0 escaneadas reconstruídas pela
         # grade — `_ocr_celulas_danfse_v2` —, notas nº 2600000000058/GERENCIAR
@@ -14857,7 +14882,7 @@ class SPPdfExtractor:
         if m_prest and m_tom and m_prest.end() < m_tom.start() and not (
                 m_int_meio and m_prest.start() < m_int_meio.start() < m_tom.start()) \
                 and re.search(_colunas_entidade, t[m_prest.end():m_tom.start()], re.IGNORECASE):
-            secoes = (t[m_prest.start():m_tom.start()], t[m_tom.start():fim])
+            secoes = (t[m_prest.start():m_tom.start()], t[m_tom.start():fim] + extra_tom)
 
         def _colher(label_re, aceita):
             """Um item por OCORRÊNCIA do rótulo (None quando o campo vem em
@@ -31831,8 +31856,17 @@ class SPPdfExtractor:
 
             codigo = _ibge_resolver.extract_and_validate(
                 municipio, uf, city_hint=municipio, raw_doc_text=t)
-            conhecidas = {_norm(k) for k in _ibge_resolver.KNOWN_CITIES}
-            palavras_mun = _norm(municipio).split(' ')
+            # Pontuação fora da comparação, como no próprio lookup do resolver
+            # (`re.sub(r'[^\w\s]', ...)` em `extract_and_validate`). Achado real
+            # 2026-12-29 (DANFSe v2.0 nº 153, JANE SILVA DE JESUS, Dias
+            # D'Ávila/BA): o resolver já devolvia 2910057 pela chave "DIAS
+            # DÁVILA" da tabela, mas aqui o apóstrofo de "DIAS D'AVILA" impedia
+            # o casamento e o código certo saía com o aviso "não confirmado".
+            def _norm_tab(s):
+                return re.sub(r'\s+', ' ', re.sub(r'[^\w\s]', '', _norm(s))).strip()
+
+            conhecidas = {_norm_tab(k) for k in _ibge_resolver.KNOWN_CITIES}
+            palavras_mun = _norm_tab(municipio).split(' ')
             sufixo_conhecido = any(' '.join(palavras_mun[-n:]) in conhecidas
                                    for n in range(1, min(4, len(palavras_mun)) + 1))
             # A capital da UF já é resolvida pelo próprio fallback do resolver
