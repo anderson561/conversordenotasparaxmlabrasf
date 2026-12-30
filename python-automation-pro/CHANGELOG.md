@@ -11,6 +11,12 @@ completo) ficam em arquivos próprios: [CHANGELOG_BRASILIA.md](CHANGELOG_BRASILI
 sessão, de todos os layouts/fixes entregues está em
 [DOCUMENTACAO_CONVERSAO.md](DOCUMENTACAO_CONVERSAO.md).
 
+## [Não lançado]
+
+### Corrigido
+
+- **ISBET (`isbet_recibo`): Número da nota saía "1111" (número do endereço do prestador) quando o OCR de página inteira não lia o "Boleto Nº"** (`ISBET - 2430.pdf`, Nota de Contribuição Solidária SAL-2026-02430, ISBET 43.126.366/0001-14 → BONI TRANSPORTES, 20/11/2026, R$ 130,00). O scan imprime "Boleto Nº:680969" nítido, mas o OCR de página inteira leu "Boleto NE-GBOdCO"; sem casar o rótulo, o Número caía no fallback genérico e pegava o "1111" da "Av. Embaixador Abelardo Bueno 1111" (XML `_Pagina_1_NF_1111.xml`, `Id="NFSe1111"`). Agora, quando a página inteira não traz "Boleto Nº" com número, um recorte dedicado da linha do "Boleto" (ancorado na palavra via `image_to_data`) é relido em zoom 6 e 10 e o número só é aceito se as duas leituras concordarem: Numero 680969, `Id="NFSe680969"`, arquivo `_Pagina_1_NF_680969.xml`. Se o recorte também falhar, sai a sentinela 00000000 com o aviso "Número da nota não encontrado", nunca o número do endereço. Nenhum outro campo da nota mudou.
+
 ## [1.15.1] - 2026-12-29
 
 ### Corrigido

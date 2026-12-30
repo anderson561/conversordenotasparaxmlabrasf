@@ -4165,6 +4165,14 @@ class SPPdfExtractor:
             # entre o rótulo e o valor.
             m = re.search(r'Boleto\s*N[º°o]?\s*[:.]*\s*(\d+)', t, re.IGNORECASE)
             if m: return m.group(1).strip()
+            # Achado real, nota SAL-2026-02430 (Boleto Nº 680969): o OCR de
+            # página inteira leu a célula como lixo ("Boleto NE-GBOdCO") e o
+            # fallback genérico abaixo pegava o "1111" do ENDEREÇO do
+            # prestador (Av. Embaixador Abelardo Bueno 1111). Recorte
+            # dedicado da linha do "Boleto"; se ele também não ler,
+            # sentinela + aviso - nunca o número do endereço.
+            numero_recorte = self._ocr_recut_isbet_boleto()
+            return numero_recorte or '00000000'
 
         if self.layout == LAYOUT_PJB_LOCACAO:
             # Número da fatura aparece 3x: na linha da parcela ("R$ 1.050,00
@@ -17328,6 +17336,57 @@ class SPPdfExtractor:
             email=email,
             telefone=telefone,
         )
+
+    def _ocr_recut_isbet_boleto(self) -> str:
+        """Recorte dedicado da linha "Boleto Nº:NNNNNN" do LAYOUT_ISBET, usado
+        só quando o OCR de página inteira não casa o rótulo com o número.
+        Achado real, nota SAL-2026-02430: a página inteira leu "Boleto
+        NE-GBOdCO" (o número real, 680969, é nítido no scan). A linha é
+        ancorada na palavra "Boleto" via `image_to_data` (zoom 4) - nunca
+        frações fixas da página - e relida em dois zooms (6 e 10, --psm 7);
+        o número só é aceito se as DUAS leituras concordarem. Qualquer
+        falha/divergência devolve '' (o chamador usa a sentinela + aviso)."""
+        try:
+            import pymupdf
+            import pytesseract
+            from PIL import Image
+            import io as _io
+
+            doc = pymupdf.open(self.pdf_path)
+            pagina_idx = (getattr(self, '_pagina_hint', 1) or 1) - 1
+            if pagina_idx < 0 or pagina_idx >= len(doc):
+                return ''
+            pg = doc[pagina_idx]
+
+            zoom0 = 4
+            if _render_excede_limite_pil(pg, zoom0):
+                return ''
+            pix0 = pg.get_pixmap(matrix=pymupdf.Matrix(zoom0, zoom0))
+            img0 = Image.open(_io.BytesIO(pix0.tobytes("png")))
+            dados = pytesseract.image_to_data(img0, lang="por", output_type=pytesseract.Output.DICT)
+
+            idx = next((i for i, p in enumerate(dados['text'])
+                        if p.strip().upper().startswith("BOLETO")), None)
+            if idx is None:
+                return ''
+            esq, topo, alt = dados['left'][idx], dados['top'][idx], dados['height'][idx]
+            clip = pymupdf.Rect(max(0, esq / zoom0 - 2), max(0, topo / zoom0 - 3),
+                                pg.rect.width, (topo + alt) / zoom0 + 3)
+
+            leituras = []
+            for zoom in (6, 10):
+                pix = pg.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip)
+                img = Image.open(_io.BytesIO(pix.tobytes("png")))
+                texto = pytesseract.image_to_string(img, lang="por", config="--psm 7")
+                # Separador tolerante ("Nº-680969" sai em alguns zooms); a
+                # exigência de concordância entre os dois zooms segura o resto.
+                m = re.search(r'Boleto\s*N[º°o]?\s*[:;.\-]*\s*(\d+)', texto, re.IGNORECASE)
+                leituras.append(m.group(1) if m else None)
+            if leituras[0] and leituras[0] == leituras[1]:
+                return leituras[0]
+            return ''
+        except Exception:
+            return ''
 
     def _ocr_recut_instituto_valor(self) -> str:
         """Recorte dedicado para a linha de item + "Valor total da Nota" da
