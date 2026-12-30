@@ -43,6 +43,7 @@ from . import natal_nfse as _natal
 from . import fortaleza_nfse_escaneada as _fort_esc
 from . import campinas_novanfse as _campinas_nova
 from . import eldorado_do_sul_nfse as _eldorado
+from . import nffse_campo_bom as _campo_bom
 from . import raizen_nfse as _raizen
 from . import juazeiro_nfse as _juazeiro
 from . import danfse_rotulos_imagem as _danfse_rot
@@ -3629,6 +3630,14 @@ class SPPdfExtractor:
         self._nota_loc_cache = (self.raw_text, campos)
         return campos
 
+    def _campo_bom_recortes(self) -> dict:
+        """Releituras dedicadas da NFFS-e de Campo Bom/RS (coluna "Descrição"
+        e linha do "Código de Verificação"), uma vez por nota."""
+        if getattr(self, '_campo_bom_cache', None) is None:
+            self._campo_bom_cache = _campo_bom.ler_recortes(
+                self.pdf_path, (getattr(self, '_pagina_hint', None) or 1) - 1)
+        return self._campo_bom_cache
+
     def _extrair_numero(self) -> str:
         t = self.raw_text
 
@@ -4393,6 +4402,14 @@ class SPPdfExtractor:
                         return n_impresso
                     if n_nf:
                         return n_nf
+            # Chave ALFANUMÉRICA (os 10 últimos caracteres com letras, ex.
+            # "...0000PX6K9"): a busca só-dígitos acima não a enxerga e o
+            # fluxo caía na proximidade do rótulo, que pegava o "2" do
+            # "Ambiente Gerador: 2" (DANFSe v2.0 Salvador, nota nº 4). Só
+            # com a chave autoverificada (ver o helper).
+            chave_alfa = self._danfse_chave_alfanumerica_confirmada()
+            if chave_alfa:
+                return chave_alfa[23:36].lstrip('0')
 
         # 1. Busca por proximidade do label (Alta prioridade para DANFSe v1.0)
         # Procura o rótulo e pega o primeiro número que aparece depois dele (até 100 caracteres de distância)
@@ -4499,6 +4516,68 @@ class SPPdfExtractor:
         if aviso not in avisos:
             avisos.append(aviso)
         return impresso
+
+    @staticmethod
+    def _chave_alfanumerica_dv_ok(chave: str) -> bool:
+        """DV (módulo 11, ASCII − 48, pesos 2..9) da chave de acesso
+        alfanumérica de 50 caracteres — ver `_danfse_chave_alfanumerica_confirmada`."""
+        if len(chave) != 50 or not chave[-1].isdigit() or not re.fullmatch(r'[0-9A-Z]{50}', chave):
+            return False
+        soma, peso = 0, 2
+        for c in reversed(chave[:49]):
+            soma += (ord(c) - 48) * peso
+            peso = peso + 1 if peso < 9 else 2
+        resto = soma % 11
+        return int(chave[-1]) == (0 if resto < 2 else 11 - resto)
+
+    def _danfse_chave_alfanumerica_confirmada(self) -> Optional[str]:
+        """Chave de acesso da DANFSe com os 10 últimos caracteres
+        ALFANUMÉRICOS (40 dígitos de cMun/ambiente/tipo de inscrição/CNPJ/
+        nNFSe/AAMM + código alfanumérico com DV, ex. "...4261270000PX6K9"),
+        em maiúsculas como impressa.
+
+        Achado real 2026-12-30 ("STAUMMAQ 1.pdf" pág. 2, DANFSe v2.0 de
+        Salvador/BA, nota nº 4, EDSON JORGE DOS SANTOS FORROS E DIVISORIAS):
+        a chave tem letras no fim, as buscas só-dígitos não a viam, o número
+        saía "2" (do "Ambiente Gerador: 2" ao lado do rótulo) e o código de
+        verificação ficava "XXXX-XXXX".
+
+        Só aceita quando TUDO confere (senão None, comportamento anterior):
+        a mesma chave lida ao menos 2 vezes (cabeçalho e rodapé) sem
+        divergência; UF do cMun válida; tipo de inscrição CNPJ ("2") com o
+        CNPJ da chave válido pelo DV E impresso no documento; mês AAMM
+        válido; nNFSe não vazio; o número do rodapé "Nº NFS-e / CHAVE
+        NFS-e" ("4 / <chave>") igual ao nNFSe codificado; e o DÍGITO
+        VERIFICADOR (último caractere) conferido — módulo 11 sobre os 49
+        primeiros, valor de cada caractere = código ASCII − 48 (letras
+        valem 17-42), pesos 2..9 da direita para a esquerda, DV = 0 se o
+        resto < 2 senão 11 − resto (mesmo cálculo do CNPJ alfanumérico).
+        Regra confirmada em 16 de 16 chaves de PDFs DIGITAIS do corpus
+        `Notas` 12/2026, e é ela que barra a troca O/0 do OCR: nas
+        escaneadas, "…60UO0", "…QBLF0", "…WNSI0" e "…UQUC0" saíam com "O"
+        no lugar do zero (ou o inverso) IGUAL no topo e no rodapé — o DV
+        recusa todas, e o par certo conferido na imagem passa."""
+        t = self.raw_text or ''
+        ocorrencias = [m.group(1) for m in re.finditer(
+            r'(?<![0-9A-Za-z])(\d{40}[0-9A-Za-z]{10})(?![0-9A-Za-z])', t)]
+        ocorrencias = [c.upper() for c in ocorrencias if re.search(r'[A-Za-z]', c[40:])]
+        if len(ocorrencias) < 2 or len(set(ocorrencias)) != 1:
+            return None
+        chave = ocorrencias[0]
+        if not 11 <= int(chave[:2]) <= 53 or chave[8] != '2' or not 1 <= int(chave[38:40]) <= 12:
+            return None
+        cnpj = chave[9:23]
+        impressos = {re.sub(r'\D', '', c) for c in re.findall(r'\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}', t)}
+        if not _danfe_txt._cnpj_dv_ok(cnpj) or cnpj not in impressos:
+            return None
+        n_nf = chave[23:36].lstrip('0')
+        if not n_nf or not self._chave_alfanumerica_dv_ok(chave):
+            return None
+        rodape = [m.group(1).lstrip('0') for m in re.finditer(
+            r'(?<!\d)(\d{1,15})\s*[/|]\s*' + re.escape(chave) + r'(?![0-9A-Za-z])', t, re.IGNORECASE)]
+        if not rodape or any(n != n_nf for n in rodape):
+            return None
+        return chave
 
     def _danfse_chave_rodape_confirmada(self) -> Optional[str]:
         """Chave de acesso do rodapé da DANFSe ("Nº NFS-e / CHAVE NFS-e" ->
@@ -4638,6 +4717,16 @@ class SPPdfExtractor:
                 return disc
         if self.layout == LAYOUT_FEIRA_NFSE_NACIONAL:
             return self._extrair_discriminacao_feira_nacional()
+        if self.layout == LAYOUT_NACIONAL and _campo_bom.eh_nffse_campo_bom(self.raw_text):
+            # NFFS-e de Campo Bom/RS: itens da tabela conferidos (soma = total)
+            # com a descrição da releitura da coluna "Descrição" (ver
+            # `nffse_campo_bom.discriminacao`).
+            disc_cb, avisos_cb = _campo_bom.discriminacao(
+                self.raw_text, self._campo_bom_recortes().get('descricoes', []))
+            if disc_cb:
+                avisos_v1 = self.__dict__.setdefault('_danfse_v1_avisos', [])
+                avisos_v1.extend(a for a in avisos_cb if a not in avisos_v1)
+                return disc_cb
         t = self.raw_text
         if self.layout == LAYOUT_OSASCO_NFSE:
             # "Discriminação do Servico:" até a próxima célula da grade. A
@@ -5971,6 +6060,14 @@ class SPPdfExtractor:
                 if m:
                     return m.group(1).zfill(2) + m.group(2)
 
+        if self.layout == LAYOUT_NACIONAL and _campo_bom.eh_nffse_campo_bom(t):
+            # NFFS-e de Campo Bom/RS: coluna "L.C. 116" da tabela de itens
+            # ("10.05" -> "1005"), só com as linhas de item conferidas e todas
+            # com o mesmo código; senão segue o fluxo abaixo (default 03115).
+            item_cb = _campo_bom.item_lc116(t)
+            if item_cb:
+                return item_cb
+
         if self.layout == LAYOUT_NACIONAL:
             # DANFSe: "Código de Tributação Nacional ... 16.02.01 - Outros serviços
             # de transporte..." — item da LC 116 no formato "XX.XX.XX" (o 3º par é o
@@ -6707,6 +6804,21 @@ class SPPdfExtractor:
                 if re.search(r'[A-Z]', cand) and re.search(r'\d', cand):
                     return cand
 
+        if self.layout == LAYOUT_NACIONAL and _campo_bom.eh_nffse_campo_bom(t):
+            # NFFS-e de Campo Bom/RS: o template MUNICIPAL imprime "Código de
+            # Verificação: P7A.FDJ.Q3G" no bloco AUTENTICIDADE — é ele, como
+            # impresso, e não a chave nacional. Exige a concordância com a
+            # releitura do recorte da linha; sem ela mantém a chave (abaixo)
+            # e avisa.
+            cod_cb = _campo_bom.codigo_verificacao(t, self._campo_bom_recortes().get('codigo', []))
+            if cod_cb:
+                return cod_cb
+            aviso_cb = ("Código de Verificação da NFFS-e não confirmado pela releitura - "
+                        "CodigoVerificacao preenchido com a chave de acesso nacional; confira na nota")
+            avisos_v1 = self.__dict__.setdefault('_danfse_v1_avisos', [])
+            if aviso_cb not in avisos_v1:
+                avisos_v1.append(aviso_cb)
+
         if self.layout in (LAYOUT_NACIONAL, LAYOUT_NACIONAL_REFORMA):
             # DANFSe Nacional não tem "Código de Verificação" — sua identidade e
             # autenticidade são a Chave de Acesso de 50 dígitos ("Chave de Acesso
@@ -6727,6 +6839,11 @@ class SPPdfExtractor:
                 chave = re.sub(r'\D', '', m.group(0))
                 if len(chave) >= 50:
                     return chave[:50]
+            # Mesma convenção (a chave é o código de verificação) para a chave
+            # alfanumérica, só quando autoverificada.
+            chave_alfa = self._danfse_chave_alfanumerica_confirmada()
+            if chave_alfa:
+                return chave_alfa
 
         if self.layout in (LAYOUT_CAMACARI, LAYOUT_CAMACARI_2, LAYOUT_CAMACARI_3):
             # Código de autenticidade da célula do cabeçalho (recorte dedicado):
@@ -18339,6 +18456,15 @@ class SPPdfExtractor:
         if self.layout == LAYOUT_FEIRA_NFSE_NACIONAL:
             return self._extrair_valores_feira_nacional()
 
+        if self.layout == LAYOUT_NACIONAL and _campo_bom.eh_nffse_campo_bom(t):
+            # NFFS-e de Campo Bom/RS (cai aqui pelo "NFS-e Nacional" do
+            # cabeçalho): grade "DEMONSTRATIVO DE CÁLCULO" conferida pela
+            # própria nota (ver `nffse_campo_bom.valores`). Sem conferência
+            # segue o caminho da DANFSe v1.0, como antes.
+            v_cb = _campo_bom.valores(t)
+            if v_cb is not None:
+                return Valores(valor_iss_retido=v_cb['valor_iss'] if v_cb['iss_retido'] else 0.0, **v_cb)
+
         if self.layout == LAYOUT_RIBEIRAO_PRETO:
             # Grade "Valor Total dos Serviços | Total ISSQN (%) | Valor
             # Líquido da NFS-e" com os 3 valores na linha seguinte
@@ -28898,6 +29024,7 @@ class SPPdfExtractor:
         self._rp_cache = None
         self._rp_avisos: List[str] = []
         self._nota_loc_cache = None
+        self._campo_bom_cache = None
         self._sem_parar_fonte_valor = ''
         self._sem_parar_divergencia = None
 

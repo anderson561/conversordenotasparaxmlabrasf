@@ -225,6 +225,12 @@ class IBGEResolver:
         # 4306767 conferido na API oficial do IBGE (servicodados.ibge.gov.br/
         # api/v1/localidades/municipios/4306767 -> "Eldorado do Sul", UF RS).
         "ELDORADO DO SUL": "4306767",
+        # Campo Bom/RS - prestador da NFFS-e nº 54381847 (TICKET SOLUCOES
+        # HDFGT S.A., "STAUMMAQ 1.pdf" pág. 10, achado real 2026-12-30). Sem
+        # esta entrada caía no fallback da capital da UF (Porto Alegre,
+        # 4314902). A própria nota confirma o código: a "Chave de Acesso NFS-e
+        # Nacional" impressa começa com o cMun 4303905.
+        "CAMPO BOM": "4303905",
     }
 
     def __init__(self, default_uf: str = "BA", default_code: str = "2927408"):
