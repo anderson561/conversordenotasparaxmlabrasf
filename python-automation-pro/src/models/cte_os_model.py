@@ -45,6 +45,13 @@ class ModalRodoviario(BaseModel):
     cnpj_cpf_responsavel: Optional[str] = None
 
 
+class ComponenteCte(BaseModel):
+    """Linha da grade "COMPONENTES DO VALOR DA PRESTAÇÃO DE SERVIÇO" ("Frete
+    Valor 1.200,00") - no XML vira `vPrest/Comp` (xNome/vComp)."""
+    nome: str
+    valor: float
+
+
 class ImpostoCte(BaseModel):
     """Grade "INFORMAÇÕES RELATIVAS AO IMPOSTO". Os 5 campos federais
     (PIS/COFINS/IR/INSS/CSLL) são retenções sobre o pagamento do serviço,
@@ -116,6 +123,9 @@ class CteOS(BaseModel):
     descricao_servico: str
     valor_total_prestacao: float = 0.0
     valor_a_receber: float = 0.0
+    # Só preenchido quando a grade foi lida com confiança (texto digital) e a
+    # soma fecha com o Valor Total - senão vazio (nenhum `Comp` emitido).
+    componentes: List[ComponenteCte] = Field(default_factory=list)
     imposto: ImpostoCte
     modal_rodoviario: Optional[ModalRodoviario] = None
     observacoes: Optional[str] = None

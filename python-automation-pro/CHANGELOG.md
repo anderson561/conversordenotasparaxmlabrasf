@@ -11,6 +11,12 @@ completo) ficam em arquivos próprios: [CHANGELOG_BRASILIA.md](CHANGELOG_BRASILI
 sessão, de todos os layouts/fixes entregues está em
 [DOCUMENTACAO_CONVERSAO.md](DOCUMENTACAO_CONVERSAO.md).
 
+## [Não lançado]
+
+### Corrigido
+
+- **CT-e OS (`dacte_os`): DACTE OS DIGITAL do gerador CT-e Prático/Bsoft saía com valores zerados, tomador sem endereço, rota vazia, ICMS90 e sem `infModal`** (`CR407 - TRANSPORTE PARA EVENTO 23.11.pdf`, CT-e OS nº 351 série 1, ROTULA CAR TRANSPORTE LTDA EPP 63.234.405/0001-04 → TEMIS PROJETOS DE MEIO AMBIENTE E SUSTENTABILIDADE LTDA, transporte de pessoas Candeias/BA → Candeias/BA, R$ 1.200,00). Primeiro DACTE OS com camada de texto: o `extract_text()` do pdfminer devolve as caixas fora da ordem visual (o texto de "OBSERVAÇÕES" vem ANTES do rótulo, a grade de valores depois do quadro do modal), e o `_parse_dacte_os` foi escrito para o texto do OCR. Agora, em página digital, o texto é reconstruído por coordenada de caractere (`_reconstruir_texto_por_coordenadas`, a técnica do Camaçari SISLOC) antes da extração, e a grade vem da camada de texto, não do OCR da página renderizada. Antes → depois: `vTPrest`/`vRec` 0.00 → 1200.00 (+ `Comp` "Frete Valor" 1200.00, só em página digital e só quando a soma fecha com o total); `xDescServ` "Não informado" → "TRANSPORTE DE PESSOAS"; `enderToma` "Não informado"/S/N/cMun 0000000 → RUA TERRITORIO DO AMAPA, 146, CASA 02, PITUBA, Salvador 2927408 (o último trecho da linha do endereço é o bairro quando difere do rótulo próprio "MUNICÍPIO:"); `toma/IE` 069725483 e `indIEToma` 9 → 1; início/término sem município → Candeias/BA 2906501; `ICMS90`/CST 90 → `ICMS45`/CST 40 ("40 - ICMS ISENÇÃO" impresso); sem `infModal` → `rodoOS/NroRegEstadual` 0000000000000000000001802; `xObs` "RESPONSÁVEL Emitente" → texto das observações. O "1" da folha "1/1" não é mais lido como número do CT-e. Avisos: só o do CRT (não impresso). DACTE OS escaneados: saída idêntica.
+
 ## [1.15.2] - 2026-12-30
 
 ### Corrigido

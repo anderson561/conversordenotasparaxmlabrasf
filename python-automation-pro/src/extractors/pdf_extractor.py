@@ -21,7 +21,7 @@ import unicodedata
 from typing import Callable, Dict, Iterator, Optional, List, Tuple, Union
 from ..models.nfse_models import Nfse, Entidade, Endereco, Valores
 from ..models.nfe_produto_models import NfeProduto, EntidadeNfe, ItemProduto, Transportador, ValoresNfe
-from ..models.cte_os_model import CteOS, EntidadeCte, ModalRodoviario, ImpostoCte
+from ..models.cte_os_model import CteOS, EntidadeCte, ModalRodoviario, ImpostoCte, ComponenteCte
 from ..utils.ibge_resolver import IBGEResolver, _normaliza_nome
 from ..utils import tesseract_config as _tess_cfg
 from . import feira_nfse_nacional as _feira_nac
@@ -31237,6 +31237,22 @@ class SPPdfExtractor:
         valores esperado) - nunca posição solta."""
         t = self.raw_text
         avisos: List[str] = []
+        # PDF DIGITAL (achado real, nota nº 351 ROTULA CAR TRANSPORTE, gerador
+        # CT-e Prático/Bsoft, 2026-12-30): o `extract_text()` do pdfminer
+        # devolve as caixas fora da ordem visual (rótulo "INÍCIO DA PRESTAÇÃO"
+        # longe do município, valores da grade depois do quadro do modal,
+        # "OBSERVAÇÕES" DEPOIS do próprio texto) - valores, rota, endereço do
+        # tomador, descrição, ICMS e Registro Estadual saíam zerados/vazios.
+        # Reconstrói por coordenada de caractere (mesma técnica do
+        # LAYOUT_CAMACARI_SISLOC), que dá a mesma ordem de linhas que os
+        # regexes abaixo já esperam do OCR. Escaneado: inalterado.
+        digital = not self._pagina_e_escaneada()
+        if digital:
+            reconstruido = self._reconstruir_texto_por_coordenadas()
+            if reconstruido.strip():
+                t = reconstruido
+            else:
+                digital = False
 
         def _num(s: Optional[str]) -> float:
             if not s:
@@ -31257,7 +31273,10 @@ class SPPdfExtractor:
         # "Nº: 000.017.268"). Número não lido NÃO é "divergente" da chave: é
         # só ausente, e vem da chave sem aviso falso (antes saía "Número lido
         # (00000000) divergente da chave de acesso (564)" na nota 564). ---
-        m = re.search(r'MODELO\s+S[ÉE]RIE\s+N[ÚU]MERO[^\n]*\n+[^\n]*?\b(67)\s+(\d{1,3})\s+(\d{1,9})\b', t, re.IGNORECASE)
+        # `(?!/)`: no CT-e Prático digital a linha de valores é "67 001 1/1
+        # <data>" (o número sai na linha de baixo) - o "1" da folha "1/1" não
+        # é o número do CT-e (achado real, nota nº 351 ROTULA CAR).
+        m = re.search(r'MODELO\s+S[ÉE]RIE\s+N[ÚU]MERO[^\n]*\n+[^\n]*?\b(67)\s+(\d{1,3})\s+(\d{1,9})\b(?!/)', t, re.IGNORECASE)
         numero: Optional[str] = None
         if m:
             modelo, serie, numero = m.group(1), m.group(2), m.group(3)
@@ -31571,11 +31590,13 @@ class SPPdfExtractor:
         bloco_tom = m_bloco.group(0) if m_bloco else ''
 
         logradouro_tom, numero_tom, bairro_tom, municipio_tom = "Não informado", "S/N", "", ""
+        complemento_tom: Optional[str] = None
         m = re.search(r'ENDERE[ÇC]O:\s*(.+)', bloco_tom, re.IGNORECASE)
         if m:
             linha_end_tom = re.split(r'\s+(?:u[rf]|pa[íi]s|cep|cer)\s*[:;]', m.group(1).strip(), maxsplit=1,
                                      flags=re.IGNORECASE)[0].strip()
             m_addr = re.search(r'([^,]+?),\s*,?\s*N[ºo°]\s*(\S+)\s*-\s*([^-]+?)\s*-\s*(.+)', linha_end_tom)
+            bairro_colado = m_addr is None
             if not m_addr:
                 # Bairro colado ao número (sem hífen separador), podendo ter
                 # hífen próprio ("CIA-SUL"), ou AUSENTE - só " - " com espaço
@@ -31586,6 +31607,20 @@ class SPPdfExtractor:
                 numero_tom = m_addr.group(2).strip()
                 bairro_tom = (m_addr.group(3) or '').strip()
                 municipio_tom = m_addr.group(4).strip()
+                # CT-e Prático: o município tem rótulo PRÓPRIO na linha do nome
+                # ("MUNICÍPIO: Salvador"). Quando o último segmento da linha do
+                # endereço NÃO é esse município, ele é o bairro e o trecho
+                # entre o número e o " - " é o complemento (achado real, nota
+                # nº 351 ROTULA CAR: "RUA TERRITORIO DO AMAPA , Nº 146 CASA 02
+                # - PITUBA" com "MUNICÍPIO: Salvador" saía bairro "CASA 02" e
+                # município "PITUBA"). Igual ao rótulo (notas 17268/4035,
+                # "... - SIMOES FILHO" / "Município: Simoes Filho"): inalterado.
+                m_mun_rot = re.search(r'MUNIC\w*\s*:\s*([^\n]+?)\s+(?:CEP|cer)\s*[:;]', bloco_tom, re.IGNORECASE)
+                if m_mun_rot and bairro_colado and \
+                        _normaliza_nome(m_mun_rot.group(1)) != _normaliza_nome(municipio_tom):
+                    complemento_tom = (m_addr.group(3) or '').strip() or None
+                    bairro_tom = municipio_tom
+                    municipio_tom = m_mun_rot.group(1).strip()
         if not municipio_tom:
             avisos.append("Endereço do tomador não identificado")
         elif not bairro_tom:
@@ -31637,7 +31672,8 @@ class SPPdfExtractor:
         tomador = EntidadeCte(
             cnpj_cpf=cnpj_tom, inscricao_estadual=ie_tom, razao_social=razao_social_tom,
             endereco=Endereco(
-                logradouro=logradouro_tom, numero=numero_tom, bairro=bairro_tom or "Não informado",
+                logradouro=logradouro_tom, numero=numero_tom, complemento=complemento_tom,
+                bairro=bairro_tom or "Não informado",
                 codigo_municipio=cod_mun_tom, municipio=municipio_tom, uf=uf_tom,
                 cep=cep_tom or "00000000",
             ),
@@ -31671,7 +31707,9 @@ class SPPdfExtractor:
         # inutilizável e nenhuma âncora casa (valores zerados + aviso); na
         # nota 4035 é o RECORTE que sai sem nenhum valor e o texto de página
         # inteira traz a grade íntegra. ---
-        texto_grade = self._ocr_recut_dacte_os_grade()
+        # Digital: o texto reconstruído é a fonte (o OCR da página renderizada
+        # só pioraria - "Preto Valor" por "Frete Valor" na nota 351).
+        texto_grade = '' if digital else self._ocr_recut_dacte_os_grade()
         fontes = [f for f in (texto_grade, t) if f]
 
         valor_total_prestacao = valor_a_receber = None
@@ -31725,6 +31763,18 @@ class SPPdfExtractor:
             avisos.append("Valor total da prestação de serviço não encontrado")
         valor_total_prestacao = valor_total_prestacao or 0.0
         valor_a_receber = valor_a_receber or 0.0
+
+        # Componentes do valor (`vPrest/Comp`): só no texto DIGITAL (no
+        # escaneado a grade sai embaralhada) e só se a soma fechar com o
+        # Valor Total impresso - senão nenhum `Comp` (opcional no leiaute).
+        componentes: List[ComponenteCte] = []
+        if digital:
+            pares = _dacte.parse_componentes(t)
+            if pares and abs(sum(v for _, v in pares) - valor_total_prestacao) <= 0.01:
+                componentes = [ComponenteCte(nome=n, valor=v) for n, v in pares]
+            elif pares:
+                avisos.append("Soma dos componentes do valor da prestação não bate com o Valor Total - "
+                              "componentes (Comp) não emitidos, conferir")
 
         if icms is None:
             icms = {'cst': None, 'bc': 0.0, 'aliquota': 0.0, 'icms': 0.0, 'reducao': 0.0, 'icms_st': 0.0}
@@ -31830,6 +31880,7 @@ class SPPdfExtractor:
             emitente=emitente, tomador=tomador,
             quantidade_servico=quantidade_servico, descricao_servico=descricao_servico,
             valor_total_prestacao=valor_total_prestacao, valor_a_receber=valor_a_receber,
+            componentes=componentes,
             imposto=imposto, modal_rodoviario=modal_rodoviario,
             observacoes=observacoes, numero_pedido=numero_pedido,
             avisos=avisos,

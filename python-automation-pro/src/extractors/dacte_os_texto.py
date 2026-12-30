@@ -221,6 +221,29 @@ def parse_totais(texto: str) -> Tuple[Optional[str], Optional[str]]:
     return (m.group(1), m.group(2)) if m else (None, None)
 
 
+def parse_componentes(texto: str) -> List[Tuple[str, float]]:
+    """Pares (nome, valor) da grade "COMPONENTES DO VALOR DA PRESTAÇÃO DE
+    SERVIÇO" - linhas entre o cabeçalho de colunas "NOME VALOR NOME VALOR
+    ..." e o rótulo "VALOR A RECEBER" ("Frete Valor 1.200,00"). Valor solto
+    sem nome (o VALOR TOTAL deslocado para a linha de baixo) é ignorado.
+    Só é confiável no texto do PDF DIGITAL reconstruído por coordenada
+    (gerador CT-e Prático/Bsoft, nota ROTULA CAR nº 351) - no escaneado
+    essa grade sai embaralhada (ver LAYOUT_DACTE_OS) e o chamador não usa."""
+    linhas = (texto or '').split('\n')
+    inicio = next((i for i, l in enumerate(linhas)
+                   if re.search(r'^\s*NOME\s+VALOR\b', l, re.IGNORECASE)), None)
+    if inicio is None:
+        return []
+    pares: List[Tuple[str, float]] = []
+    for l in linhas[inicio + 1:]:
+        if re.search(r'VALOR\s+[AÀ]\s+RECEBER|INFORMA[ÇC][ÕO]ES\s+RELATIVAS', l, re.IGNORECASE):
+            break
+        for nome, valor in re.findall(
+                r'([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9./ ]*?)\s+(\d{1,3}(?:\.\d{3})*,\d{2})(?![\d,])', l):
+            pares.append((nome.strip(), moeda(valor)))
+    return pares
+
+
 def valor_completo_ou_truncado(bruto: Optional[str]) -> Tuple[Optional[float], Optional[str]]:
     """(valor, None) se `bruto` é um valor monetário completo; (None,
     prefixo) se saiu com o último dígito cortado ("2.115,0")."""
