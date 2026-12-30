@@ -291,6 +291,12 @@ class CteTransformer:
         vprest = self._sub(inf, 'vPrest')
         self._sub(vprest, 'vTPrest', _dec(cte.valor_total_prestacao))
         self._sub(vprest, 'vRec', _dec(cte.valor_a_receber))
+        for comp in cte.componentes:
+            # `TCTeOS/vPrest/Comp`: xNome TString 1-15, vComp TDec_1302.
+            if _txt(comp.nome, 15):
+                comp_el = self._sub(vprest, 'Comp')
+                self._sub(comp_el, 'xNome', _txt(comp.nome, 15))
+                self._sub(comp_el, 'vComp', _dec(comp.valor))
 
         # ---------------------------------------------------------------- imp
         imp_el = self._sub(inf, 'imp')
